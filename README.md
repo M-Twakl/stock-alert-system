@@ -1,0 +1,240 @@
+# Real-Time Stock Price Alert System
+
+A user says "notify me when AAPL reaches $190". The system has to notice the price
+crossing that line within a second, while carrying the scale the brief asks for:
+5,000 symbols, 5 million users, about 2,000 price updates per second.
+
+The project is built in the phases the brief describes. **Phase 1 is complete: the
+naive baseline runs end to end.** Phases 2 to 5 add the deliberate failures, their
+fixes, the measurements, and the Kafka bonus.
+
+## What runs today
+
+| Path | Component | Responsibility |
+| --- | --- | --- |
+| R1 | `api/` (Laravel 12) | `POST /api/alerts` validates and stores alerts durably in Postgres |
+| R2 | `simulator/` (Node) | Random walk over 5,000 symbols, ~2,000 prices/sec into the Redis Stream `prices` |
+| R3 | `api/` + `engine/` | Active alerts cached in Redis; the engine warms the cache from Postgres on startup |
+| R4 | `engine/` (Node) | Reads `prices` in order, matches each price against that symbol's alerts, emits `triggers` |
+| R5 | `engine/` | Writes a `notifications` row and measures price-produced to notification-stored latency |
+
+One `docker-compose.yml` wires it together: Postgres, Redis, the API, the matching
+engine and the price simulator.
+
+## Requirements
+
+Docker Desktop, and nothing else. No PHP, Node or Postgres install is needed on the
+host; every service runs in a container.
+
+## Run it
+
+```bash
+docker compose up -d --build
+```
+
+Then open <http://localhost:8000>.
+
+The first build takes a few minutes because the API image installs Composer
+dependencies. Later starts are quick.
+
+```bash
+docker compose ps                 # what is running
+docker compose logs -f engine     # matching engine output
+docker compose logs -f api        # API output
+docker compose down               # stop everything (keeps the database volume)
+docker compose down -v            # stop and wipe the database too
+```
+
+## What you should see
+
+On the dashboard at <http://localhost:8000>:
+
+* **Postgres up**, **Redis up**, **Engine up** pills.
+* After about five seconds: `Prices / sec` around 2,000 and `Engine lag` in the low
+  tens of milliseconds.
+* **Trigger a demo alert** creates an alert a hair away from the current price of a
+  well-known symbol. Within a second or two a notification appears in the live feed,
+  with the engine latency next to it.
+
+The dashboard polls the API once per second. Notifications themselves do not wait for
+the poll: the engine writes them the moment a price crosses an alert, and the poll
+only redraws the screen.
+
+## Check the pipeline end to end
+
+```bash
+docker compose exec engine node scripts/smoke-test.js
+```
+
+It reads the current AAPL price from Redis, creates an alert through the API that the
+next price update must cross, then waits for the notification. Exit code 0 means the
+whole path worked: API, Postgres, Redis, engine, notifications table.
+
+## Phases and branches
+
+Each phase is a git branch, so switching between the naive and the fixed version is a
+`git checkout`, with no code edited by hand.
+
+```bash
+git branch -a        # what this checkout has
+git log --oneline    # what has been built so far
+```
+
+| Branch | Content | Status |
+| --- | --- | --- |
+| `main` (tag `phase-1-naive`) | Phase 1 baseline: API, Postgres, Redis Hash cache, engine, simulator, dashboard | ready |
+| `phase-2-broken` | T1 and T2 reproduced with scripts, numbers recorded | next |
+| `phase-3-fixed` | Outbox, Sorted Set, idempotent updates | |
+| `phase-4-measure` | Load test, latency histogram, before/after report | |
+| `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
+
+Only `main` exists today; the other branches are created as each phase lands. Because
+the phases are branches, the fixed version never ships half-built code that looks
+finished, and a reviewer can read the diff between "before" and "after" as a normal
+`git diff main phase-3-fixed`.
+
+The dashboard shows which implementation is running in the top right corner.
+
+## The three deliberate failures
+
+These are the point of the exercise. Each one is reproduced first, then fixed, and the
+before/after numbers land on the benchmark page. The commands below work today, on the
+naive branch, and `docs/demo-script.md` walks through them as a demo.
+
+**T1 - Redis goes down.** The API writes Postgres, then Redis, and those two cannot
+share a transaction. With Redis stopped the row is already committed but the request
+fails, so the client retries and the alert exists twice. Fix: transactional outbox.
+
+```bash
+docker compose stop redis
+docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
+# HTTP 500 ... and the alert is in Postgres anyway. Run it again: two rows.
+docker compose start redis
+```
+
+**T2 - Load makes the engine fall behind.** One Redis Hash per symbol means every
+price reads every alert of that symbol. 100,000 alerts on one symbol turns into
+hundreds of thousands of comparisons per second and seconds of lag. Fix: a Sorted Set
+scored on the target price plus `ZRANGEBYSCORE`.
+
+**T3 - Duplicate trigger events.** Delivery is at least once, so the same trigger can
+arrive twice and the user gets two notifications. Fix: the conditional update
+`WHERE id = ? AND status = 'active'`, and notify only when exactly one row changed.
+
+```bash
+docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
+# 1 before, 11 after (10 new) on the naive branch
+```
+
+## Project layout
+
+```
+stock-alert-system/
+├─ docker-compose.yml          one command brings up the whole stack
+├─ .env.example                optional overrides (rates, ports)
+├─ api/                        Laravel 12 API, dashboard and benchmark report
+│  ├─ app/Contracts/AlertCache.php     cache interface (Hash today, Sorted Set later)
+│  ├─ app/Support/PredisAlertCache.php the Redis Hash implementation
+│  ├─ app/Services/AlertService.php    store in Postgres, then publish to Redis
+│  ├─ app/Http/Controllers/Api/        alerts, notifications, dashboard, benchmarks
+│  ├─ database/migrations/             alerts, notifications, benchmark_runs
+│  ├─ resources/views/                 dashboard and benchmark pages (Blade)
+│  └─ tests/                           API and page tests
+├─ engine/                     matching engine
+│  ├─ src/broker.js                    the only file that knows about streams
+│  ├─ src/cache/naive.js               Hash-per-symbol cache (the T2 shape)
+│  ├─ src/matcher.js                   price -> matching alerts -> trigger events
+│  ├─ src/notifier.js                  trigger -> status update -> notification row
+│  ├─ src/stats.js                     prices/sec, comparisons/sec, lag, busy %
+│  ├─ scripts/smoke-test.js            end-to-end check
+│  ├─ scripts/create-alert.js          create alerts through the API, show what landed
+│  ├─ scripts/replay-trigger.js        replay one trigger N times (the T3 demo)
+│  └─ test/                            unit tests, run with `npm test`
+├─ simulator/                  price generator
+└─ docs/
+   ├─ architecture.md          the four paths, the keys, the Kafka seams
+   └─ demo-script.md           how to demo it and what to screenshot
+```
+
+## API
+
+```bash
+# create an alert
+curl -X POST http://localhost:8000/api/alerts \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":1001,"symbol":"AAPL","target_price":190.5,"direction":"above"}'
+
+# list alerts (filters: symbol, user_id, status, limit)
+curl 'http://localhost:8000/api/alerts?symbol=AAPL&limit=10'
+
+# what the engine produced
+curl 'http://localhost:8000/api/notifications?limit=20'
+
+# dashboard state: Postgres counts, Redis state, engine stats, recent rows
+curl http://localhost:8000/api/dashboard
+
+# health (503 when Redis is unreachable, which is the T1 demo)
+curl -i http://localhost:8000/api/health
+
+# record a before/after number for the benchmark page
+curl -X POST http://localhost:8000/api/benchmarks \
+  -H 'Content-Type: application/json' \
+  -d '{"phase":"phase-2","scenario":"T2","mode":"naive","metric":"engine lag","value":18000,"unit":"ms"}'
+```
+
+## Configuration
+
+Set these in `.env` (copy `.env.example`) or override per run. Every one has a working
+default, so `.env` is optional.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PRICE_RATE` | `2000` | prices produced per second |
+| `SYMBOL_COUNT` | `5000` | size of the symbol universe |
+| `API_PORT` | `8000` | host port for the API and dashboard |
+| `POSTGRES_PORT` | `5432` | host port for Postgres |
+| `REDIS_PORT` | `6379` | host port for Redis |
+
+## Tests
+
+```bash
+# API and pages (runs against an in-memory SQLite database, no containers needed)
+cd api && php artisan test
+
+# engine logic
+cd engine && npm test
+```
+
+Inside Docker, without installing PHP or Node on the host:
+
+```bash
+docker compose exec api php artisan test
+docker compose exec engine npm test
+```
+
+## Troubleshooting
+
+**A port is already in use.** Change `API_PORT`, `POSTGRES_PORT` or `REDIS_PORT` in
+`.env` and run `docker compose up -d` again. If you move the API port, use it in the
+URLs above.
+
+**The dashboard says Redis is down.** That is the T1 demo, not a crash: check
+`docker compose ps redis` and start it with `docker compose start redis`. The engine
+keeps retrying; when Redis answers again it recreates its consumer group and reloads
+the active alerts from Postgres, so matching resumes without a restart.
+
+**No notifications appear.** Check, in order: `docker compose logs -f simulator`
+(prices being emitted), `docker compose logs -f engine` (the warm-up line, then matched
+triggers), and the **Engine** pill on the dashboard. The engine waits for the API's
+migrations before it starts, so give it a few seconds after a cold start.
+
+**The dashboard counters freeze.** The API runs on PHP's built-in server with 8
+workers. That is fine for a laptop demo and not intended for production traffic.
+
+## Where Kafka goes
+
+Kafka is in scope as Phase 5, and the code is already shaped for it:
+`engine/src/broker.js` is the only module that knows how prices arrive and how triggers
+leave, and matching is already separate from delivery through the `triggers` stream.
+`docs/architecture.md` maps each bonus item (prices topic, `alerts.triggered`, outbox
+to Kafka, dead letter topic, consumer group scaling) onto what exists today.

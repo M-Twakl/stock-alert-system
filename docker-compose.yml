@@ -1,0 +1,113 @@
+# Real-Time Stock Price Alert System - Phase 1 (naive baseline)
+#
+# One command brings up Postgres, Redis, the Laravel API, the matching engine
+# and the price simulator:
+#
+#   docker compose up -d --build
+#
+# Then open http://localhost:8000
+#
+# Each phase of the project is a git branch: main is the Phase 1 baseline.
+# `git branch -a` lists what is available in this checkout.
+
+name: stock-alert-system
+
+x-db-env: &db-env
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_DATABASE: ${POSTGRES_DB:-stock_alerts}
+  DB_USERNAME: ${POSTGRES_USER:-stock}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-stock}
+
+x-redis-env: &redis-env
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ""
+  REDIS_DB: "0"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stock_alerts}
+      POSTGRES_USER: ${POSTGRES_USER:-stock}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stock}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stock} -d ${POSTGRES_DB:-stock_alerts}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      <<: [*db-env, *redis-env]
+      APP_NAME: "Stock Alert System"
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://localhost:${API_PORT:-8000}
+      APP_KEY: ${APP_KEY:-base64:vdbc2llVLdN9LUzROOgKRK0LIhlgWGG6gVSjkOWcAf4=}
+      LOG_CHANNEL: stderr
+      LOG_LEVEL: info
+      SESSION_DRIVER: file
+      CACHE_STORE: file
+      QUEUE_CONNECTION: sync
+      REDIS_CLIENT: predis
+      PHP_CLI_SERVER_WORKERS: "8"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  engine:
+    build: ./engine
+    restart: unless-stopped
+    environment:
+      <<: [*db-env, *redis-env]
+      PRICE_STREAM: prices
+      TRIGGER_STREAM: triggers
+      CONSUMER_NAME: engine-1
+      ENGINE_BATCH_SIZE: "200"
+      ENGINE_BLOCK_MS: "1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  simulator:
+    build: ./simulator
+    restart: unless-stopped
+    environment:
+      <<: *redis-env
+      PRICE_STREAM: prices
+      PRICE_RATE: ${PRICE_RATE:-2000}
+      SYMBOL_COUNT: ${SYMBOL_COUNT:-5000}
+    depends_on:
+      redis:
+        condition: service_started
+
+volumes:
+  pgdata:

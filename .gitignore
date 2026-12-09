@@ -1,0 +1,13 @@
+# Local overrides and generated files. Laravel's api/.gitignore already covers
+# api/vendor, api/.env and the framework caches.
+.env
+*.log
+.DS_Store
+
+api/database/*.sqlite
+api/.phpunit.result.cache
+
+engine/node_modules/
+simulator/node_modules/
+
+docs/screenshots/*.png

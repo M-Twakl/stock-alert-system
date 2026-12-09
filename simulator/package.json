@@ -1,0 +1,13 @@
+{
+  "name": "stock-alert-simulator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Price simulator: about 2000 prices/sec across 5000 symbols, random walk, pushed to a Redis Stream",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.1"
+  }
+}

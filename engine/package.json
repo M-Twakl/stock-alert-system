@@ -1,0 +1,16 @@
+{
+  "name": "stock-alert-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Matching engine: reads the price stream, matches alerts in Redis, emits notifications",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/smoke-test.js"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.1",
+    "pg": "^8.13.1"
+  }
+}
