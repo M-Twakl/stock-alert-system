@@ -6,10 +6,15 @@
  * another notification (T3); the Phase 3 branch makes the replays harmless.
  *
  *   docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
+ *   docker compose exec engine node scripts/replay-trigger.js --symbol AAPL --latest --times 10
  */
 
 const Redis = require('ioredis');
 const { Pool } = require('pg');
+
+function flag(name) {
+  return process.argv.includes(`--${name}`);
+}
 
 function arg(name, fallback = null) {
   const index = process.argv.indexOf(`--${name}`);
@@ -21,10 +26,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   const alertId = Number(arg('alert-id', NaN));
+  const latest = flag('latest');
+  const symbol = arg('symbol', null);
   const times = Math.max(1, Number(arg('times', 10)));
 
-  if (!Number.isFinite(alertId)) {
-    console.error('Pass the alert to replay, for example: --alert-id 1');
+  if (!Number.isFinite(alertId) && !latest) {
+    console.error('Pass the alert to replay: --alert-id 42, or --symbol AAPL --latest for the newest one.');
     process.exit(2);
   }
 
@@ -36,26 +43,33 @@ async function main() {
     password: process.env.DB_PASSWORD || 'stock',
   });
 
-  const { rows } = await pool.query(
-    'select id, user_id, symbol, direction, target_price::float8 as target_price from alerts where id = $1',
-    [alertId]
-  );
+  const columns = 'select id, user_id, symbol, direction, target_price::float8 as target_price from alerts';
+
+  const { rows } = latest
+    ? await pool.query(
+        `${columns} where ($1::text is null or symbol = $1) order by id desc limit 1`,
+        [symbol]
+      )
+    : await pool.query(`${columns} where id = $1`, [alertId]);
 
   if (rows.length === 0) {
-    console.error(`alert #${alertId} does not exist`);
+    console.error(latest
+      ? `no alert found${symbol ? ` for ${symbol}` : ''}`
+      : `alert #${alertId} does not exist`);
     await pool.end();
     process.exit(1);
   }
 
   const alert = rows[0];
+  const resolvedId = alert.id;
   const redis = new Redis({
     host: process.env.REDIS_HOST || 'redis',
     port: Number(process.env.REDIS_PORT || 6379),
     password: process.env.REDIS_PASSWORD || undefined,
   });
 
-  const before = await countNotifications(pool, alertId);
-  console.log(`alert #${alertId}: ${alert.symbol} ${alert.direction} ${alert.target_price}, notifications so far: ${before}`);
+  const before = await countNotifications(pool, resolvedId);
+  console.log(`alert #${resolvedId}: ${alert.symbol} ${alert.direction} ${alert.target_price}, notifications so far: ${before}`);
   console.log(`replaying the same trigger ${times} times onto the "${process.env.TRIGGER_STREAM || 'triggers'}" stream`);
 
   for (let i = 0; i < times; i += 1) {
@@ -73,10 +87,10 @@ async function main() {
   }
 
   await sleep(3000);
-  const after = await countNotifications(pool, alertId);
+  const after = await countNotifications(pool, resolvedId);
 
   console.log('');
-  console.log(`notifications for alert #${alertId}: ${before} before, ${after} after (${after - before} new)`);
+  console.log(`notifications for alert #${resolvedId}: ${before} before, ${after} after (${after - before} new)`);
   if (after - before > 1) {
     console.log('One trigger event was handled more than once: that is T3 in the naive implementation.');
   }
