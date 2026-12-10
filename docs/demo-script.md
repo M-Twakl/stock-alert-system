@@ -11,9 +11,20 @@ Acts 1 to 4 all work on the `phase-2-broken` branch. Act 4 uses
 ## Before the demo
 
 ```bash
-docker compose up -d --build
+docker compose down -v && docker compose up -d --build
 docker compose ps            # postgres, redis, api, engine, simulator all Up
 ```
+
+`-v` throws away the volumes, which is what you want before the first act: without it the
+stream data and the database rows from an earlier run are still there, and the baseline
+looks broken on the dashboard (a stream 200,000 long, lag near 100 seconds, notifications
+a minute old), none of it from the code you are about to show.
+
+Use `-v` once, here at the start, and not again during the demo. The recorded benchmark
+runs live in Postgres, so `-v` deletes them, and the before column is what the fixed run is
+compared against. When you switch branches later, a plain `docker compose down` is enough:
+Redis has no volume, so the stream and the cache start empty anyway while Postgres keeps
+the recorded runs. The demo script on `phase-3-fixed` shows that switch.
 
 Open <http://localhost:8000> and leave it on the big screen. Wait until `Prices / sec`
 shows about 2,000 and `Engine lag` is small. That is the stack warmed up.
@@ -21,12 +32,45 @@ shows about 2,000 and `Engine lag` is small. That is the stack warmed up.
 Keep a second terminal open for commands, and a third tab on
 <http://localhost:8000/benchmark>.
 
+## Short commands
+
+`demo.ps1` at the repo root wraps the long commands. Every subcommand prints what it is
+about to do and what it found, so you can read it out loud while it runs.
+
+```powershell
+.\demo.ps1 status                 # branch, what is running, prices/sec and lag
+.\demo.ps1 up                     # start the stack (keeps the data)
+.\demo.ps1 down                   # stop it (keeps the data and the benchmark rows)
+.\demo.ps1 reset                  # full wipe, deletes the recorded benchmark runs too
+.\demo.ps1 redis stop             # stop Redis (Act 2 and Act 5)
+.\demo.ps1 redis start            # start it again
+.\demo.ps1 redis status
+.\demo.ps1 alert AAPL 190 above   # create an alert; the symbol defaults to AAPL
+.\demo.ps1 replay 10              # replay the newest AAPL trigger ten times
+.\demo.ps1 load                   # the T2 load test
+.\demo.ps1 load-clean             # remove the load-test alerts
+.\demo.ps1 naive                  # switch to phase-2-broken, benchmark rows kept
+.\demo.ps1 fixed                  # switch to phase-3-fixed, benchmark rows kept
+.\demo.ps1 verify                 # every alert that fired produced exactly one notification
+.\demo.ps1 outbox                 # the outbox rows, to show a delivery still waiting
+```
+
+If PowerShell refuses to run the file, allow local scripts for this window:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Each act below shows the short command first, then the raw `docker compose` command
+underneath, so anyone can see what the script does.
+
 ## Act 1 - one alert, end to end (about 2 minutes)
 
 Say: *"A user asks to be told when AAPL goes above 190. Watch how long it takes."*
 
 Click **Trigger a demo alert**. A line appears in **Live notifications** within a
-second or two, with the latency on the right (a few tens of milliseconds).
+second or two, with the latency on the right (a few tens of milliseconds). From the
+terminal the same thing is `.\demo.ps1 alert AAPL 190 above`.
 
 Point at the numbers on the dashboard:
 
@@ -45,6 +89,12 @@ Screenshot: the full dashboard right after a notification arrives.
 Say: *"The API writes to two places, Postgres and Redis, and those two cannot be
 saved together. Let me show you what that costs."*
 
+```powershell
+.\demo.ps1 redis stop
+```
+
+Under the hood:
+
 ```bash
 docker compose stop redis
 ```
@@ -54,6 +104,12 @@ working: it is designed to survive exactly this.
 
 Now create an alert:
 
+```powershell
+.\demo.ps1 alert AAPL 190 above
+```
+
+Under the hood:
+
 ```bash
 docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
 ```
@@ -61,12 +117,24 @@ docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 1
 It prints `HTTP 500`. Then it prints what is in Postgres: **the alert is there
 anyway**. The caller was told the request failed, so the caller retries:
 
+```powershell
+.\demo.ps1 alert AAPL 190 above
+```
+
+Under the hood:
+
 ```bash
 docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
 ```
 
 Two rows now. One user request, two alerts, and a notification for each once Redis
 comes back.
+
+```powershell
+.\demo.ps1 redis start
+```
+
+Under the hood:
 
 ```bash
 docker compose start redis
@@ -88,10 +156,16 @@ available. Same demo, one row instead of two.
 Say: *"Delivery is at least once. The same event can show up twice. What happens to
 the user?"*
 
-Pick an alert id from the dashboard table, then:
+Replay the trigger on the alert that just fired:
+
+```powershell
+.\demo.ps1 replay 10
+```
+
+Under the hood:
 
 ```bash
-docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
+docker compose exec engine node scripts/replay-trigger.js --symbol AAPL --latest --times 10
 ```
 
 It prints `1 before, 11 after (10 new)`: ten notifications for one crossing, because
@@ -108,6 +182,12 @@ notification.
 Say: *"Now the interesting one: what happens when one popular stock has a lot of
 alerts?"*
 
+```powershell
+.\demo.ps1 load
+```
+
+Under the hood:
+
 ```bash
 docker compose exec engine node scripts/load-test-t2.js
 ```
@@ -118,6 +198,12 @@ pegged at 100% busy, around 400,000 comparisons per second, and a price waiting
 seconds before it is even looked at.
 
 Then open <http://localhost:8000/benchmark>: the run has already recorded itself.
+
+```powershell
+.\demo.ps1 load-clean
+```
+
+Under the hood:
 
 ```bash
 docker compose exec engine node scripts/load-test-t2.js --cleanup
@@ -130,14 +216,28 @@ crossed?" directly.
 Screenshot: the T2 result block, then the benchmark page with the before number on it
 (after the fixed branch, the same page holds both).
 
+Leave the stack alone between here and the switch to the fixed branch, and do not use `-v`
+from now on: the naive run you just recorded lives in Postgres, and the fixed run needs it
+on the page.
+
 ## Reset between runs
+
+```powershell
+.\demo.ps1 reset
+```
+
+Under the hood:
 
 ```bash
 docker compose down -v && docker compose up -d --build
 ```
 
-`-v` also drops the database volume, so counters and alert ids start from zero again.
-Without `-v` the alerts stay, which is usually what you want mid-demo.
+This is the full reset, for when the demo is over and you want to start from nothing.
+`-v` drops the database volume, so counters and alert ids start from zero, and it also
+deletes the recorded benchmark runs, which is the point of a full reset.
+
+Mid-demo, when you are only switching branches, use a plain `docker compose down` instead:
+the alerts stay, the benchmark rows stay, and Redis empties itself.
 
 ## Screenshot checklist
 

@@ -89,6 +89,25 @@ git log --oneline    # what has been built so far
 | `phase-4-measure` | Load test, latency histogram, before/after report | |
 | `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
 
+Switching branches is not enough on its own: start the new branch from a clean slate.
+
+```bash
+git checkout phase-2-broken
+docker compose down -v && docker compose up -d --build
+```
+
+`-v` throws away the volumes, and without it the previous branch's stream data and
+database rows are still there. The naive baseline then looks broken for the wrong
+reason: the stream is already 200,000 long, engine lag reads about 100 seconds, and a
+new notification shows a latency of a minute or more, all of it left over rather than
+produced by the branch you just switched to.
+
+Which one to use depends on what you are doing. For a clean start, `-v` is right. For the
+mid-demo switch from `phase-2-broken` to `phase-3-fixed`, use a plain `docker compose
+down` instead, because the recorded benchmark runs live in Postgres and the benchmark page
+needs both columns; Redis has no volume, so the stream and the cache empty themselves
+anyway.
+
 The other branches are created as each phase lands. Because
 the phases are branches, the fixed version never ships half-built code that looks
 finished, and a reviewer can read the diff between "before" and "after" as a normal

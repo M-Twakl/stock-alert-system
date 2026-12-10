@@ -9,6 +9,18 @@ the same three again.
 Everything is a `docker compose` command, so it works the same on Windows, macOS and
 Linux. Nothing needs to be installed on the laptop.
 
+**Start from a clean slate**, especially if you just switched to this branch:
+
+```bash
+docker compose down -v && docker compose up -d --build
+```
+
+The numbers below assume an empty stream and an empty database. If you leave the
+volumes from an earlier run in place, the baseline looks broken before you have done
+anything: a stream already 200,000 long, engine lag around 100 seconds, notifications
+with minute-long latencies. `-v` drops those volumes, and it also drops the numbers the
+benchmark page recorded, so take the screenshots you need first.
+
 ---
 
 ## T1: Redis goes down while an alert is being created
@@ -165,13 +177,20 @@ notification.
 The dashboard at <http://localhost:8000> is the summary: alerts in Postgres, alerts in
 the Redis cache, notifications sent, comparisons per second, engine lag.
 
-Reset everything before the next run:
+Before switching to `phase-3-fixed`, take the stack down without `-v`:
 
 ```bash
-docker compose down -v && docker compose up -d --build
+docker compose down && docker compose up -d --build
 ```
 
-`-v` drops the database volume, so the counters and alert ids start from zero.
+No `-v` here on purpose. The naive benchmark run you just recorded lives in Postgres, and
+the fixed run is compared against it on <http://localhost:8000/benchmark>. `-v` would
+delete that row and leave the after column with nothing to sit next to. Redis has no
+volume, so a plain `down` still starts the stream and the cache empty.
+
+Use `docker compose down -v && docker compose up -d --build` only when the demo is over
+and you want to start again from nothing: that drops the database volume (counters and
+alert ids back to zero) and the recorded benchmark runs with it.
 
 ## What is broken, in one table
 
