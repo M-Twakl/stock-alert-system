@@ -18,6 +18,8 @@ class EngineStats {
     this.busyPct = 0;
     this.lagMs = 0;
     this.publishedPerSec = 0;
+    this.cpuPct = 0;
+    this.lastCpu = process.cpuUsage();
 
     this.timer = null;
   }
@@ -70,6 +72,11 @@ class EngineStats {
     this.publishedPerSec = Math.round((window.published * 1000) / elapsedMs);
     this.busyPct = Math.min(100, Math.round((window.busyMs / elapsedMs) * 100));
 
+    // CPU this process actually burned, as a share of one core.
+    const usage = process.cpuUsage(this.lastCpu);
+    this.lastCpu = process.cpuUsage();
+    this.cpuPct = Math.min(100, Math.round(((usage.user + usage.system) / 1000 / elapsedMs) * 100));
+
     this.window = this.emptyWindow();
 
     try {
@@ -81,6 +88,7 @@ class EngineStats {
         triggers_per_sec: this.publishedPerSec,
         lag_ms: this.lagMs,
         busy_pct: this.busyPct,
+        cpu_pct: this.cpuPct,
         updated_at_ms: now,
         started_at_ms: this.startedAt,
       });

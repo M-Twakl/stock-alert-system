@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test test/*.test.js",
-    "smoke": "node scripts/smoke-test.js"
+    "smoke": "node scripts/smoke-test.js",
+    "loadtest": "node scripts/load-test-t2.js"
   },
   "dependencies": {
     "ioredis": "^5.4.1",

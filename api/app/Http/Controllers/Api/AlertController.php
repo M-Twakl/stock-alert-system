@@ -2,16 +2,21 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Contracts\AlertCache;
 use App\Http\Controllers\Controller;
 use App\Models\Alert;
 use App\Services\AlertService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 class AlertController extends Controller
 {
-    public function __construct(private readonly AlertService $alerts) {}
+    public function __construct(
+        private readonly AlertService $alerts,
+        private readonly AlertCache $cache,
+    ) {}
 
     public function store(Request $request): JsonResponse
     {
@@ -34,6 +39,70 @@ class AlertController extends Controller
         }
 
         return response()->json(['data' => $this->present($alert)], 201);
+    }
+
+    /**
+     * Seed many alerts in one request. Built for the load test in phase 2, where
+     * 100,000 alerts have to exist before the price generator starts.
+     *
+     * The rows go in with batched inserts and the cache is filled in pipelines,
+     * so one request does in a second what 100,000 POSTs would not.
+     */
+    public function bulkStore(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'user_id' => ['required', 'integer', 'min:1'],
+            'symbol' => ['required', 'string', 'regex:/^[A-Za-z][A-Za-z0-9.]{0,9}$/'],
+            'direction' => ['required', 'in:above,below'],
+            'target_prices' => ['required', 'array', 'min:1', 'max:200000'],
+            'target_prices.*' => ['numeric', 'gt:0'],
+        ]);
+
+        $symbol = strtoupper($data['symbol']);
+        $direction = $data['direction'];
+        $userId = (int) $data['user_id'];
+
+        $startedAt = microtime(true);
+        $cacheRows = [];
+
+        foreach (array_chunk($data['target_prices'], 500) as $chunk) {
+            $placeholders = [];
+            $bindings = [];
+
+            foreach ($chunk as $price) {
+                $placeholders[] = '(?,?,?,?,?)';
+                array_push($bindings, $userId, $symbol, $price, $direction, 'active');
+            }
+
+            $rows = DB::select(
+                'insert into alerts (user_id, symbol, target_price, direction, status) values '
+                . implode(',', $placeholders)
+                . ' returning id, target_price',
+                $bindings
+            );
+
+            foreach ($rows as $row) {
+                $cacheRows[] = [
+                    'id' => (int) $row->id,
+                    'user_id' => $userId,
+                    'symbol' => $symbol,
+                    'target_price' => (float) $row->target_price,
+                    'direction' => $direction,
+                ];
+            }
+        }
+
+        $cached = $this->cache->addMany($cacheRows);
+
+        return response()->json([
+            'data' => [
+                'created' => count($cacheRows),
+                'cached' => $cached,
+                'symbol' => $symbol,
+                'direction' => $direction,
+                'elapsed_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            ],
+        ], 201);
     }
 
     public function index(Request $request): JsonResponse

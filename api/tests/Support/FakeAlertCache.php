@@ -17,17 +17,26 @@ class FakeAlertCache implements AlertCache
 
     public function add(Alert $alert): void
     {
+        $this->addMany([[
+            'id' => (int) $alert->id,
+            'user_id' => (int) $alert->user_id,
+            'symbol' => $alert->symbol,
+            'target_price' => (float) $alert->target_price,
+            'direction' => $alert->direction,
+        ]]);
+    }
+
+    public function addMany(array $alerts): int
+    {
         if ($this->failWith !== null) {
             throw new RuntimeException($this->failWith);
         }
 
-        $this->store["alerts:{$alert->symbol}:{$alert->direction}"][(string) $alert->id] = [
-            'id' => $alert->id,
-            'user_id' => $alert->user_id,
-            'symbol' => $alert->symbol,
-            'target_price' => (float) $alert->target_price,
-            'direction' => $alert->direction,
-        ];
+        foreach ($alerts as $alert) {
+            $this->store["alerts:{$alert['symbol']}:{$alert['direction']}"][(string) $alert['id']] = $alert;
+        }
+
+        return count($alerts);
     }
 
     public function isUp(): bool

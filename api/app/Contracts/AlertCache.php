@@ -16,6 +16,14 @@ interface AlertCache
     /** Add one active alert to the cache. Throws when the cache is unreachable. */
     public function add(Alert $alert): void;
 
+    /**
+     * Add many active alerts in one round trip. Used when seeding a load test.
+     *
+     * @param  array<int, array{id:int,user_id:int,symbol:string,target_price:float,direction:string}>  $alerts
+     * @return int number of alerts written
+     */
+    public function addMany(array $alerts): int;
+
     /** True when the cache answers a PING. */
     public function isUp(): bool;
 

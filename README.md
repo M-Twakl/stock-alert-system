@@ -4,9 +4,10 @@ A user says "notify me when AAPL reaches $190". The system has to notice the pri
 crossing that line within a second, while carrying the scale the brief asks for:
 5,000 symbols, 5 million users, about 2,000 price updates per second.
 
-The project is built in the phases the brief describes. **Phase 1 is complete: the
-naive baseline runs end to end.** Phases 2 to 5 add the deliberate failures, their
-fixes, the measurements, and the Kafka bonus.
+The project is built in the phases the brief describes. **Phases 1 and 2 are done.**
+`main` is the naive baseline and it runs end to end. The branch `phase-2-broken` is the
+same baseline plus the scripts that reproduce the three failures and record their
+numbers. Phases 3 to 5 add the fixes, the measurements, and the Kafka bonus.
 
 ## What runs today
 
@@ -83,12 +84,12 @@ git log --oneline    # what has been built so far
 | Branch | Content | Status |
 | --- | --- | --- |
 | `main` (tag `phase-1-naive`) | Phase 1 baseline: API, Postgres, Redis Hash cache, engine, simulator, dashboard | ready |
-| `phase-2-broken` | T1 and T2 reproduced with scripts, numbers recorded | next |
+| `phase-2-broken` | The same baseline plus the reproduction scripts: T1, T2 and T3 with their numbers recorded | ready |
 | `phase-3-fixed` | Outbox, Sorted Set, idempotent updates | |
 | `phase-4-measure` | Load test, latency histogram, before/after report | |
 | `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
 
-Only `main` exists today; the other branches are created as each phase lands. Because
+The other branches are created as each phase lands. Because
 the phases are branches, the fixed version never ships half-built code that looks
 finished, and a reviewer can read the diff between "before" and "after" as a normal
 `git diff main phase-3-fixed`.
@@ -98,8 +99,10 @@ The dashboard shows which implementation is running in the top right corner.
 ## The three deliberate failures
 
 These are the point of the exercise. Each one is reproduced first, then fixed, and the
-before/after numbers land on the benchmark page. The commands below work today, on the
-naive branch, and `docs/demo-script.md` walks through them as a demo.
+before/after numbers land on the benchmark page.
+
+`docs/phase-2-failures.md` is the full walkthrough: one command per failure, what you
+should see, and what it means. Short version below.
 
 **T1 - Redis goes down.** The API writes Postgres, then Redis, and those two cannot
 share a transaction. With Redis stopped the row is already committed but the request
@@ -116,6 +119,13 @@ docker compose start redis
 price reads every alert of that symbol. 100,000 alerts on one symbol turns into
 hundreds of thousands of comparisons per second and seconds of lag. Fix: a Sorted Set
 scored on the target price plus `ZRANGEBYSCORE`.
+
+```bash
+docker compose exec engine node scripts/load-test-t2.js
+# creates 100,000 alerts on one symbol, pushes prices at it, prints comparisons per
+# second, engine lag, busy % and CPU, and records the numbers on the benchmark page
+docker compose exec engine node scripts/load-test-t2.js --cleanup
+```
 
 **T3 - Duplicate trigger events.** Delivery is at least once, so the same trigger can
 arrive twice and the user gets two notifications. Fix: the conditional update
@@ -149,10 +159,12 @@ stock-alert-system/
 │  ├─ scripts/smoke-test.js            end-to-end check
 │  ├─ scripts/create-alert.js          create alerts through the API, show what landed
 │  ├─ scripts/replay-trigger.js        replay one trigger N times (the T3 demo)
+│  ├─ scripts/load-test-t2.js          100k alerts on one symbol plus a price generator
 │  └─ test/                            unit tests, run with `npm test`
 ├─ simulator/                  price generator
 └─ docs/
    ├─ architecture.md          the four paths, the keys, the Kafka seams
+   ├─ phase-2-failures.md      one command per failure, with what to expect
    └─ demo-script.md           how to demo it and what to screenshot
 ```
 
@@ -166,6 +178,11 @@ curl -X POST http://localhost:8000/api/alerts \
 
 # list alerts (filters: symbol, user_id, status, limit)
 curl 'http://localhost:8000/api/alerts?symbol=AAPL&limit=10'
+
+# seed many alerts in one request (used by the load test)
+curl -X POST http://localhost:8000/api/alerts/bulk \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":999999,"symbol":"LOADTEST","direction":"above","target_prices":[10000.01,10000.02]}'
 
 # what the engine produced
 curl 'http://localhost:8000/api/notifications?limit=20'

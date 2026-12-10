@@ -5,8 +5,8 @@ tells the story best. Every command below works on Windows PowerShell, macOS and
 Linux: the scripts run inside the engine container, so nothing has to be installed on
 the host.
 
-Acts 1, 2 and 3 work today (Phase 1). Act 4 needs the load-test script from Phase 2
-and is written out now so the shape of the demo is fixed.
+Acts 1 to 4 all work on the `phase-2-broken` branch. Act 4 uses
+`engine/scripts/load-test-t2.js`, which lives on that branch.
 
 ## Before the demo
 
@@ -103,19 +103,32 @@ The fix, in Phase 3: `UPDATE alerts SET status='triggered' WHERE id = ? AND stat
 'active'`, and notify only when exactly one row changed. Same replay, one
 notification.
 
-## Act 4 - T2: load makes the engine fall behind (Phase 2)
+## Act 4 - T2: load makes the engine fall behind (about 3 minutes)
 
 Say: *"Now the interesting one: what happens when one popular stock has a lot of
 alerts?"*
 
-The Phase 2 script creates 100,000 alerts on one symbol and pushes prices at it, then
-prints comparisons per second and the delay between a price arriving and being
-processed. Expected shape: the engine pegged near 100% busy and lag climbing to
-seconds. On the Phase 3 branch the same script prints tens of milliseconds, because a
-Sorted Set answers "which alerts has this price crossed?" directly.
+```bash
+docker compose exec engine node scripts/load-test-t2.js
+```
 
-Screenshot: the before number and the after number, side by side on the benchmark
-page at <http://localhost:8000/benchmark>.
+One command: it creates 100,000 alerts on one symbol, pushes prices at that symbol, and
+prints comparisons per second, engine lag, busy percentage and CPU. Expect the engine
+pegged at 100% busy, around 400,000 comparisons per second, and a price waiting
+seconds before it is even looked at.
+
+Then open <http://localhost:8000/benchmark>: the run has already recorded itself.
+
+```bash
+docker compose exec engine node scripts/load-test-t2.js --cleanup
+```
+
+On the `phase-3-fixed` branch the same command prints a few milliseconds of lag and
+almost no comparisons, because a Sorted Set answers "which alerts has this price
+crossed?" directly.
+
+Screenshot: the T2 result block, then the benchmark page with the before number on it
+(after the fixed branch, the same page holds both).
 
 ## Reset between runs
 

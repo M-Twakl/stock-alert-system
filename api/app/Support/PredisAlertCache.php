@@ -41,17 +41,42 @@ class PredisAlertCache implements AlertCache
 
     public function add(Alert $alert): void
     {
-        $this->client()->hset(
-            self::key($alert->symbol, $alert->direction),
-            (string) $alert->id,
-            json_encode([
-                'id' => $alert->id,
-                'user_id' => $alert->user_id,
-                'symbol' => $alert->symbol,
-                'target_price' => (float) $alert->target_price,
-                'direction' => $alert->direction,
-            ])
-        );
+        $this->addMany([[
+            'id' => (int) $alert->id,
+            'user_id' => (int) $alert->user_id,
+            'symbol' => $alert->symbol,
+            'target_price' => (float) $alert->target_price,
+            'direction' => $alert->direction,
+        ]]);
+    }
+
+    public function addMany(array $alerts): int
+    {
+        $written = 0;
+        $chunkSize = 1000;
+
+        foreach (array_chunk($alerts, $chunkSize) as $chunk) {
+            $pipeline = $this->client()->pipeline();
+
+            foreach ($chunk as $alert) {
+                $pipeline->hset(
+                    self::key($alert['symbol'], $alert['direction']),
+                    (string) $alert['id'],
+                    json_encode([
+                        'id' => (int) $alert['id'],
+                        'user_id' => (int) $alert['user_id'],
+                        'symbol' => $alert['symbol'],
+                        'target_price' => (float) $alert['target_price'],
+                        'direction' => $alert['direction'],
+                    ])
+                );
+                $written += 1;
+            }
+
+            $pipeline->execute();
+        }
+
+        return $written;
     }
 
     public function isUp(): bool

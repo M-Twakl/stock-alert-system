@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Route;
 
 // R1 - accept and store alerts
 Route::post('/alerts', [AlertController::class, 'store']);
+Route::post('/alerts/bulk', [AlertController::class, 'bulkStore']);
 Route::get('/alerts', [AlertController::class, 'index']);
 Route::get('/alerts/{alert}', [AlertController::class, 'show'])->whereNumber('alert');
 
