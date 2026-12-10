@@ -16,6 +16,7 @@
         <nav>
             <a href="{{ route('dashboard') }}" class="{{ request()->routeIs('dashboard') ? 'active' : '' }}">Dashboard</a>
             <a href="{{ route('benchmark') }}" class="{{ request()->routeIs('benchmark') ? 'active' : '' }}">Benchmark report</a>
+            <a href="{{ route('latency') }}" class="{{ request()->routeIs('latency') ? 'active' : '' }}">Latency</a>
         </nav>
         <div class="mode-badge" title="git branch">implementation: <strong>{{ $implementation ?? config('stock.implementation') }}</strong></div>
     </header>
@@ -25,7 +26,7 @@
     </main>
 
     <footer class="footer">
-        Phase 3: the three failures are fixed (transactional outbox, sorted set, idempotent updates).
+        Phase 4: the three failures are fixed, and the latency histogram measures the result.
     </footer>
 </body>
 </html>

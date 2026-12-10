@@ -8,7 +8,8 @@
     "start": "node src/index.js",
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke-test.js",
-    "loadtest": "node scripts/load-test-t2.js"
+    "loadtest": "node scripts/load-test-t2.js",
+    "latency": "node scripts/latency-run.js"
   },
   "dependencies": {
     "ioredis": "^5.4.1",

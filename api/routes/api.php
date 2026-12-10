@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AlertController;
 use App\Http\Controllers\Api\BenchmarkController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DemoController;
+use App\Http\Controllers\Api\LatencyController;
 use App\Http\Controllers\Api\NotificationController;
 use Illuminate\Support\Facades\Route;
 
@@ -23,6 +24,9 @@ Route::get('/health', [DashboardController::class, 'health']);
 // Phase 4 - before/after numbers
 Route::get('/benchmarks', [BenchmarkController::class, 'index']);
 Route::post('/benchmarks', [BenchmarkController::class, 'store']);
+
+// Phase 4 - the latency histogram behind the report page
+Route::get('/latency', [LatencyController::class, 'index']);
 
 // Demo helper: an alert a hair away from the current price
 Route::post('/demo/alerts', [DemoController::class, 'store']);

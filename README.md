@@ -88,7 +88,7 @@ git log --oneline    # what has been built so far
 | `main` (tag `phase-1-naive`) | Phase 1 baseline: API, Postgres, Redis Hash cache, engine, simulator, dashboard | ready |
 | `phase-2-broken` | The same baseline plus the reproduction scripts: T1, T2 and T3 with their numbers recorded | ready |
 | `phase-3-fixed` | Outbox, Sorted Set, idempotent updates: the same three demos, showing the fix | ready |
-| `phase-4-measure` | Load test, latency histogram, before/after report | |
+| `phase-4-measure` | The latency histogram, the finished report page and the README with the before/after numbers | ready |
 | `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
 
 The other branches are created as each phase lands. Because
@@ -147,6 +147,30 @@ docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 1
 # naive:      1 before, 11 after (10 new)
 # this branch: 1 before, 1 after (0 new)
 ```
+
+## Latency
+
+The brief asks for an alert to arrive in under a second, ideally tens of milliseconds.
+Every notification row stores `latency_ms`: the moment the price was produced to the
+moment the notification was stored. One command fills the histogram:
+
+```bash
+docker compose exec engine node scripts/latency-run.js
+```
+
+It creates 200 alerts a cent apart above a known price, walks the price up through
+them, then prints the distribution and records p50/p95/p99 on the report page. The
+same numbers are drawn as bars at <http://localhost:8000/latency>.
+
+Measured on this stack, with the simulator's ~2,000 prices/second running:
+
+| | min | p50 | p90 | p95 | p99 | max | under 1 s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| latency (price produced to notification stored) | 0 ms | 1 ms | 2 ms | 6 ms | 11 ms | 19 ms | 200 of 200 |
+
+Remove the run's rows again with `--cleanup`. On the naive branch there is no
+equivalent measurement, because under the T2 load the price waited 2-4 seconds in the
+queue before the engine even looked at it; that number is in the T2 table above.
 
 ## Project layout
 

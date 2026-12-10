@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
 use App\Models\BenchmarkRun;
+use App\Services\LatencyReport;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -14,6 +15,14 @@ class DashboardController extends Controller
     {
         return view('dashboard', [
             'implementation' => config('stock.implementation'),
+        ]);
+    }
+
+    public function latency(LatencyReport $report): View
+    {
+        return view('latency', [
+            'implementation' => config('stock.implementation'),
+            'report' => $report->build(null, 5000),
         ]);
     }
 
