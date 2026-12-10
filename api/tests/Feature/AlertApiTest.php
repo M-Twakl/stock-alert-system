@@ -58,32 +58,21 @@ class AlertApiTest extends TestCase
             ->assertJsonValidationErrors(['target_price', 'direction']);
     }
 
-    public function test_naive_mode_returns_500_when_the_cache_is_down_but_keeps_the_row(): void
+    public function test_it_answers_201_when_the_cache_is_down_instead_of_asking_the_client_to_retry(): void
     {
+        // Phase 2 asserted a 500 here: that was T1. On the fixed branch the request
+        // no longer depends on Redis, so there is nothing for the client to retry.
         $this->cache->failWith = 'Connection refused';
-
-        $response = $this->postJson('/api/alerts', [
-            'user_id' => 42,
-            'symbol' => 'AAPL',
-            'target_price' => 190,
-            'direction' => 'above',
-        ]);
-
-        $response->assertStatus(500)
-            ->assertJsonPath('error', 'alert_created_but_cache_write_failed');
-
-        // T1: the alert is durable even though the caller was told it failed,
-        // which is what makes a client retry create a duplicate.
-        $this->assertSame(1, Alert::count());
 
         $this->postJson('/api/alerts', [
             'user_id' => 42,
             'symbol' => 'AAPL',
             'target_price' => 190,
             'direction' => 'above',
-        ])->assertStatus(500);
+        ])->assertCreated();
 
-        $this->assertSame(2, Alert::count());
+        $this->assertSame(1, Alert::count());
+        $this->assertSame(1, \Illuminate\Support\Facades\DB::table('outbox')->whereNull('processed_at')->count());
     }
 
     public function test_it_lists_and_filters_alerts(): void

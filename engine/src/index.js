@@ -3,7 +3,7 @@
 const config = require('./config');
 const { createClient } = require('./redis');
 const db = require('./db');
-const { NaiveHashCache } = require('./cache/naive');
+const { SortedSetCache } = require('./cache/sorted');
 const { RedisStreamBroker } = require('./broker');
 const { matchPrice, parsePriceMessage } = require('./matcher');
 const { notify, parseTrigger } = require('./notifier');
@@ -36,7 +36,7 @@ async function main() {
   const priceRedis = createClient('prices');
   const triggerRedis = createClient('triggers');
 
-  const cache = new NaiveHashCache(cmdRedis);
+  const cache = new SortedSetCache(cmdRedis);
   const broker = new RedisStreamBroker({
     publishClient: cmdRedis,
     priceClient: priceRedis,

@@ -4,39 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { matchPrice, parsePriceMessage } = require('../src/matcher');
-const { NaiveHashCache } = require('../src/cache/naive');
-
-function fakeRedis(initial = {}) {
-  const hashes = new Map(Object.entries(initial));
-
-  return {
-    hashes,
-    async hgetall(key) {
-      const hash = hashes.get(key);
-      return hash ? Object.fromEntries(hash) : null;
-    },
-    async hset(key, field, value) {
-      if (!hashes.has(key)) hashes.set(key, new Map());
-      hashes.get(key).set(field, value);
-      return 1;
-    },
-    async hdel(key, field) {
-      hashes.get(key)?.delete(field);
-      return 1;
-    },
-    pipeline() {
-      const queued = [];
-      const pipeline = {
-        hset: (...args) => { queued.push(args); return pipeline; },
-        exec: async () => {
-          for (const args of queued) await this.hset(...args);
-          return [];
-        },
-      };
-      return pipeline;
-    },
-  };
-}
+const { SortedSetCache } = require('../src/cache/sorted');
+const { fakeRedis, alert } = require('./helpers/fake-redis');
 
 const stats = () => ({ comparisons: 0 });
 
@@ -55,10 +24,10 @@ test('a price message is parsed from the flat stream fields', () => {
   assert.deepEqual(parsed, { id: '1-0', symbol: 'AAPL', price: 190.12, ts: 1700000000000 });
 });
 
-test('a crossed alert is published to the triggers stream and removed from the cache', async () => {
+test('a crossed alert is published to the triggers stream and removed from the set', async () => {
   const redis = fakeRedis();
-  const cache = new NaiveHashCache(redis);
-  await cache.warmUp([{ id: 7, user_id: 42, symbol: 'AAPL', target_price: 190, direction: 'above' }]);
+  const cache = new SortedSetCache(redis);
+  await cache.warmUp([alert(7, 'AAPL', 190, 'above', 42)]);
 
   const counter = stats();
   const broker = fakeBroker();
@@ -66,7 +35,7 @@ test('a crossed alert is published to the triggers stream and removed from the c
 
   assert.equal(published, 1);
   assert.equal(broker.published.length, 1);
-  assert.equal(redis.hashes.get('alerts:AAPL:above').size, 0);
+  assert.equal(redis.zsets.get('alerts:AAPL:above').size, 0);
 
   const trigger = broker.published[0];
   assert.equal(trigger.alertId, 7);
@@ -79,8 +48,8 @@ test('a crossed alert is published to the triggers stream and removed from the c
 
 test('the same price twice does not publish the trigger twice', async () => {
   const redis = fakeRedis();
-  const cache = new NaiveHashCache(redis);
-  await cache.warmUp([{ id: 7, user_id: 42, symbol: 'AAPL', target_price: 190, direction: 'above' }]);
+  const cache = new SortedSetCache(redis);
+  await cache.warmUp([alert(7, 'AAPL', 190, 'above')]);
 
   const counter = stats();
   const broker = fakeBroker();
@@ -93,18 +62,19 @@ test('the same price twice does not publish the trigger twice', async () => {
   assert.equal(broker.published.length, 1);
 });
 
-test('comparisons are counted for the benchmark', async () => {
+test('comparisons count the candidates, not every alert of the symbol', async () => {
   const redis = fakeRedis();
-  const cache = new NaiveHashCache(redis);
+  const cache = new SortedSetCache(redis);
   await cache.warmUp([
-    { id: 1, user_id: 1, symbol: 'AAPL', target_price: 1000, direction: 'above' },
-    { id: 2, user_id: 1, symbol: 'AAPL', target_price: 1001, direction: 'above' },
-    { id: 3, user_id: 1, symbol: 'AAPL', target_price: 50, direction: 'below' },
+    alert(1, 'AAPL', 1000, 'above'),
+    alert(2, 'AAPL', 1001, 'above'),
+    alert(3, 'AAPL', 50, 'below'),
   ]);
 
   const counter = stats();
   await matchPrice({ symbol: 'AAPL', price: 190, ts: Date.now() }, { cache, broker: fakeBroker(), stats: counter });
 
-  // two "above" alerts plus one "below" alert were read and compared
-  assert.equal(counter.comparisons, 3);
+  // Nothing was reached at 190, so nothing was compared. On the naive branch this
+  // was 3: every alert of the symbol, on every price.
+  assert.equal(counter.comparisons, 0);
 });

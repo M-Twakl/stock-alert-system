@@ -21,6 +21,7 @@ class DashboardController extends Controller
     {
         $runs = collect();
         $error = null;
+        $pivot = [];
 
         try {
             $runs = BenchmarkRun::query()
@@ -32,9 +33,31 @@ class DashboardController extends Controller
             $error = $e->getMessage();
         }
 
+        // Same scenario and metric, naive next to fixed. The newest run of each
+        // mode wins, so running a scenario again just updates its column.
+        foreach ($runs as $run) {
+            $cell = &$pivot[$run->scenario][$run->metric];
+            $cell['unit'] = $run->unit;
+            $cell[$run->mode] = (float) $run->value;
+            $cell['at_'.$run->mode] = optional($run->created_at)->format('Y-m-d H:i');
+            unset($cell);
+        }
+
+        foreach ($pivot as $scenario => $metrics) {
+            foreach ($metrics as $metric => $cell) {
+                $before = $cell['naive'] ?? null;
+                $after = $cell['fixed'] ?? null;
+
+                $pivot[$scenario][$metric]['change'] = ($before !== null && $after !== null && $before != 0.0)
+                    ? (($after - $before) / $before) * 100
+                    : null;
+            }
+        }
+
         return view('benchmark', [
             'implementation' => config('stock.implementation'),
             'runs' => $runs,
+            'pivot' => $pivot,
             'error' => $error,
         ]);
     }

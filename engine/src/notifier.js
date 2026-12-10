@@ -20,24 +20,23 @@ function parseTrigger(fields) {
 }
 
 /**
- * R5 + T3: turn a trigger event into a notification row.
+ * R5 + T3 fix: turn a trigger event into a notification row, once.
  *
- * Naive: the update has no status guard, so the same trigger event processed
- * twice produces two notifications. Phase 3 replaces this with
- *   update ... where id = $1 and status = 'active'
- * and notifies only when exactly one row changed.
+ * The claim is a conditional update (where id = $1 and status = 'active').
+ * A duplicate delivery finds the alert already triggered, changes no rows, and
+ * writes nothing. The notification and the status change share one transaction,
+ * so a crash between them cannot produce a notification for an unclaimed alert.
  */
 async function notify(trigger, { db = defaultDb, now = Date.now } = {}) {
-  const updated = await db.markTriggeredNaive(trigger.alertId);
-  if (updated === 0) {
-    return { notified: false, reason: 'alert_not_found' };
-  }
-
   const latencyMs = trigger.priceTsMs ? Math.max(0, now() - trigger.priceTsMs) : null;
 
-  const id = await db.insertNotification({ ...trigger, latencyMs });
+  const result = await db.claimAndNotify({ ...trigger, latencyMs });
 
-  return { notified: true, notificationId: id, latencyMs };
+  if (!result.notified) {
+    return { notified: false, reason: result.reason || 'already_triggered' };
+  }
+
+  return { notified: true, notificationId: result.notificationId, latencyMs };
 }
 
 module.exports = { notify, parseTrigger };

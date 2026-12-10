@@ -5,18 +5,30 @@ const assert = require('node:assert/strict');
 
 const { notify, parseTrigger } = require('../src/notifier');
 
-function fakeDb({ rowsForAlert = 1 } = {}) {
+/**
+ * Stands in for the alerts table plus the conditional update:
+ * only the first claim of an alert id changes a row.
+ */
+function fakeDb({ known = true } = {}) {
   const notifications = [];
+  const status = new Map();
+
   return {
     notifications,
-    async markTriggeredNaive(alertId) {
-      // Phase 1: the update has no "and status = 'active'" guard, so it reports
-      // a changed row every single time the same trigger arrives.
-      return rowsForAlert;
-    },
-    async insertNotification(notification) {
+    async claimAndNotify(notification) {
+      if (!known) {
+        return { notified: false, reason: 'alert_not_found' };
+      }
+
+      const current = status.get(notification.alertId) || 'active';
+      if (current !== 'active') {
+        // update ... where id = ? and status = 'active' matched nothing
+        return { notified: false, reason: 'already_triggered' };
+      }
+
+      status.set(notification.alertId, 'triggered');
       notifications.push(notification);
-      return notifications.length;
+      return { notified: true, notificationId: notifications.length };
     },
   };
 }
@@ -41,19 +53,21 @@ test('a trigger event becomes a notification row with its latency', async () => 
   assert.equal(db.notifications[0].symbol, 'AAPL');
 });
 
-test('T3: replaying the same trigger 10 times writes 10 notifications in naive mode', async () => {
+test('T3 fix: replaying the same trigger 10 times writes exactly one notification', async () => {
   const db = fakeDb();
 
+  const results = [];
   for (let i = 0; i < 10; i += 1) {
-    await notify(trigger, { db, now: () => 1700000000000 });
+    results.push(await notify(trigger, { db, now: () => 1700000000000 }));
   }
 
-  // This is the bug the Phase 3 conditional update removes.
-  assert.equal(db.notifications.length, 10);
+  assert.equal(db.notifications.length, 1);
+  assert.equal(results.filter((r) => r.notified).length, 1);
+  assert.equal(results.filter((r) => !r.notified && r.reason === 'already_triggered').length, 9);
 });
 
 test('an unknown alert is not notified', async () => {
-  const db = fakeDb({ rowsForAlert: 0 });
+  const db = fakeDb({ known: false });
   const result = await notify(trigger, { db });
 
   assert.equal(result.notified, false);

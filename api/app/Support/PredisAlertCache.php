@@ -8,8 +8,17 @@ use Predis\Client;
 use Throwable;
 
 /**
- * Phase 1 implementation: one Redis Hash per symbol + direction, holding
- * every active alert for that key. This is the naive shape that T2 breaks.
+ * Phase 3 (T2 fix) implementation.
+ *
+ * Per symbol and direction there is one Redis Sorted Set whose score is the
+ * alert's target price, so the engine can ask "which alerts has this price
+ * reached?" instead of reading every alert. The alert itself (user, symbol,
+ * target, direction) lives in a small Hash next to it, keyed by id.
+ *
+ * Keys, all under alerts:<SYMBOL>: so one prefix covers a symbol:
+ *   alerts:AAPL:above   zset  member = alert id, score = target price
+ *   alerts:AAPL:below   zset
+ *   alerts:AAPL:data    hash  field = alert id, value = the alert as JSON
  */
 class PredisAlertCache implements AlertCache
 {
@@ -20,6 +29,11 @@ class PredisAlertCache implements AlertCache
     public static function key(string $symbol, string $direction): string
     {
         return "alerts:{$symbol}:{$direction}";
+    }
+
+    public static function dataKey(string $symbol): string
+    {
+        return "alerts:{$symbol}:data";
     }
 
     private function client(): Client
@@ -59,8 +73,12 @@ class PredisAlertCache implements AlertCache
             $pipeline = $this->client()->pipeline();
 
             foreach ($chunk as $alert) {
-                $pipeline->hset(
+                $pipeline->zadd(
                     self::key($alert['symbol'], $alert['direction']),
+                    [(string) $alert['id'] => (float) $alert['target_price']]
+                );
+                $pipeline->hset(
+                    self::dataKey($alert['symbol']),
                     (string) $alert['id'],
                     json_encode([
                         'id' => (int) $alert['id'],
@@ -91,7 +109,7 @@ class PredisAlertCache implements AlertCache
     public function activeAlertCount(): int
     {
         // Counted inside Redis so the dashboard does not need one round trip per key.
-        // Works for both shapes: Hash (naive) and Sorted Set (fixed).
+        // Only the Sorted Sets hold alerts now; the per-symbol Hash holds their details.
         $script = <<<'LUA'
 local cursor = '0'
 local total = 0
@@ -100,9 +118,7 @@ repeat
     cursor = reply[1]
     for _, key in ipairs(reply[2]) do
         local kind = redis.call('TYPE', key).ok
-        if kind == 'hash' then
-            total = total + redis.call('HLEN', key)
-        elseif kind == 'zset' then
+        if kind == 'zset' then
             total = total + redis.call('ZCARD', key)
         end
     end

@@ -36,7 +36,7 @@ async function matchPrice(price, { cache, broker, stats }) {
     for (const alert of matches) {
       // Take the alert out of the cache first so the next price of the same
       // batch cannot match it twice.
-      await cache.remove(price.symbol, direction, alert.id);
+      await cache.remove(price.symbol, direction, alert);
 
       await broker.publishTrigger({
         alertId: alert.id,

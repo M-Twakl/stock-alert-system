@@ -2,6 +2,9 @@
 
 This branch is the naive baseline. Nothing is fixed here, on purpose.
 
+`docs/phase-3-fixes.md` runs the same three demos on the fixed branch and explains each
+fix, with the before and after numbers.
+
 Each failure below has one command you run, and one thing to look at. Run them in
 order, take a screenshot of each, then switch to the `phase-3-fixed` branch and run
 the same three again.
@@ -57,9 +60,15 @@ docker compose logs -f engine
 
 **Screenshot:** the red Redis pill, then the "alerts in Postgres: 2" output.
 
-**The fix, on the next branch.** One Postgres transaction writes the alert and an
-outbox row together. The API answers 201 straight away. A worker moves the row into
-Redis when Redis is available. Same two commands, one alert at the end.
+**The fix, on `phase-3-fixed`.** One Postgres transaction writes the alert and an
+outbox row together. The API answers 201 straight away, so the client is never told to
+retry, and the duplicate above stops happening on its own. A worker moves the row into
+Redis when Redis is available.
+
+Note what the fix does not do: if you run those two commands again on the fixed branch
+you still get two alerts, because two requests are two separate intents. The bug was
+never "the server allows two alerts"; it was "the server answered 500 after saving the
+first one", which made the second request look necessary.
 
 ---
 
@@ -112,10 +121,10 @@ docker compose exec engine node scripts/load-test-t2.js --cleanup
 
 **Screenshot:** the T2 result block above, and the benchmark page after it.
 
-**The fix, on the next branch.** Alerts go into a Redis Sorted Set per symbol, ordered
+**The fix, on `phase-3-fixed`.** Alerts go into a Redis Sorted Set per symbol, ordered
 by the target price. The engine asks Redis "which alerts are at or below this price?"
-and Redis answers with the two or three that qualify. Same command, and the comparisons
-per second drop to almost nothing.
+and Redis answers with the two or three that qualify. Same command: comparisons per
+second go from ~450,000 to 0, and peak lag from ~3.9 s to ~8 ms.
 
 ---
 
@@ -153,10 +162,10 @@ ten arrive.
 
 **Screenshot:** that output, and the feed with the repeated lines.
 
-**The fix, on the next branch.** The update becomes
+**The fix, on `phase-3-fixed`.** The update becomes
 `UPDATE alerts SET status='triggered' WHERE id = ? AND status = 'active'`, and the
-notification is written only when exactly one row changed. Same replay, one
-notification.
+notification is written only when exactly one row changed. Same replay: `1 before,
+1 after (0 new)`.
 
 ---
 

@@ -283,3 +283,15 @@ code {
     border-top: 1px solid var(--border);
     margin-top: 12px;
 }
+
+/* Benchmark report: before/after table */
+.table .good { color: var(--ok); }
+.table .bad { color: var(--bad); }
+.table .unit { color: var(--muted); font-size: 12px; }
+.scenarios { margin: 0; }
+.scenarios dt { font-weight: 600; margin-top: 14px; }
+.scenarios dt:first-child { margin-top: 0; }
+.scenarios dd { color: var(--muted); margin: 4px 0 0; font-size: 13px; line-height: 1.5; }
+.empty-state { color: var(--muted); padding: 18px 0; line-height: 1.6; }
+.plain-list { margin: 6px 0 14px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.plain-list strong { color: var(--text); font-family: var(--mono); }

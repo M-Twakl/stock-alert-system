@@ -25,7 +25,7 @@
     </main>
 
     <footer class="footer">
-        Phase 1 baseline (naive). The three deliberate failures and their fixes arrive in phases 2 and 3.
+        Phase 3: the three failures are fixed (transactional outbox, sorted set, idempotent updates).
     </footer>
 </body>
 </html>

@@ -19,16 +19,27 @@ while [ "$attempt" -le 60 ]; do
     sleep 2
 done
 
-echo "[entrypoint] running migrations"
-attempt=1
-while [ "$attempt" -le 10 ]; do
-    if php artisan migrate --force; then
-        break
-    fi
-    attempt=$((attempt + 1))
-    echo "[entrypoint] migrate failed, retrying in 3s (attempt ${attempt})"
-    sleep 3
-done
+if [ "${RUN_MIGRATIONS:-1}" = "0" ]; then
+    echo "[entrypoint] RUN_MIGRATIONS=0, another container owns the migrations"
+else
+    echo "[entrypoint] running migrations"
+    attempt=1
+    while [ "$attempt" -le 10 ]; do
+        if php artisan migrate --force; then
+            break
+        fi
+        attempt=$((attempt + 1))
+        echo "[entrypoint] migrate failed, retrying in 3s (attempt ${attempt})"
+        sleep 3
+    done
+fi
+
+# The outbox worker runs from this same image: `command: php artisan outbox:work`
+# in docker-compose reaches us here as "$@".
+if [ "$#" -gt 0 ]; then
+    echo "[entrypoint] running: $*"
+    exec "$@"
+fi
 
 export PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-8}"
 echo "[entrypoint] starting the API on 0.0.0.0:8000 with ${PHP_CLI_SERVER_WORKERS} workers"

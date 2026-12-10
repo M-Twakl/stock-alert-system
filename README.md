@@ -4,10 +4,11 @@ A user says "notify me when AAPL reaches $190". The system has to notice the pri
 crossing that line within a second, while carrying the scale the brief asks for:
 5,000 symbols, 5 million users, about 2,000 price updates per second.
 
-The project is built in the phases the brief describes. **Phases 1 and 2 are done.**
-`main` is the naive baseline and it runs end to end. The branch `phase-2-broken` is the
-same baseline plus the scripts that reproduce the three failures and record their
-numbers. Phases 3 to 5 add the fixes, the measurements, and the Kafka bonus.
+The project is built in the phases the brief describes. **Phases 1, 2 and 3 are done.**
+`main` is the naive baseline and it runs end to end. `phase-2-broken` is the same
+baseline plus the scripts that reproduce the three failures and record their numbers.
+`phase-3-fixed` is this branch: the same stack with the three failures fixed. Phases 4
+and 5 add the latency histogram, the written comparison, and the Kafka bonus.
 
 ## What runs today
 
@@ -18,9 +19,10 @@ numbers. Phases 3 to 5 add the fixes, the measurements, and the Kafka bonus.
 | R3 | `api/` + `engine/` | Active alerts cached in Redis; the engine warms the cache from Postgres on startup |
 | R4 | `engine/` (Node) | Reads `prices` in order, matches each price against that symbol's alerts, emits `triggers` |
 | R5 | `engine/` | Writes a `notifications` row and measures price-produced to notification-stored latency |
+| R6 | `outbox` service | Moves alerts that could not reach Redis into the cache, retrying until Redis answers |
 
 One `docker-compose.yml` wires it together: Postgres, Redis, the API, the matching
-engine and the price simulator.
+engine, the price simulator and the outbox worker.
 
 ## Requirements
 
@@ -85,7 +87,7 @@ git log --oneline    # what has been built so far
 | --- | --- | --- |
 | `main` (tag `phase-1-naive`) | Phase 1 baseline: API, Postgres, Redis Hash cache, engine, simulator, dashboard | ready |
 | `phase-2-broken` | The same baseline plus the reproduction scripts: T1, T2 and T3 with their numbers recorded | ready |
-| `phase-3-fixed` | Outbox, Sorted Set, idempotent updates | |
+| `phase-3-fixed` | Outbox, Sorted Set, idempotent updates: the same three demos, showing the fix | ready |
 | `phase-4-measure` | Load test, latency histogram, before/after report | |
 | `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
 
@@ -101,24 +103,33 @@ The dashboard shows which implementation is running in the top right corner.
 These are the point of the exercise. Each one is reproduced first, then fixed, and the
 before/after numbers land on the benchmark page.
 
-`docs/phase-2-failures.md` is the full walkthrough: one command per failure, what you
-should see, and what it means. Short version below.
+* `docs/phase-2-failures.md` reproduces all three on the naive baseline.
+* `docs/phase-3-fixes.md` runs the same commands on this branch and explains each fix,
+  with the before and after numbers.
 
-**T1 - Redis goes down.** The API writes Postgres, then Redis, and those two cannot
-share a transaction. With Redis stopped the row is already committed but the request
-fails, so the client retries and the alert exists twice. Fix: transactional outbox.
+Short version below; the numbers are from `phase-3-fixed` on this machine.
+
+**T1 - Redis goes down.** On the naive branch the API writes Postgres, then Redis, and
+those two cannot share a transaction: with Redis stopped the row is already committed
+but the request answers 500, so the client retries and the alert exists twice. Fixed
+with a transactional outbox: the alert and an outbox row commit together, the API
+answers 201, and a worker delivers the row when Redis is back.
 
 ```bash
 docker compose stop redis
 docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
-# HTTP 500 ... and the alert is in Postgres anyway. Run it again: two rows.
+# 201, alert #1 created. Phase 2 answered 500 here, with the alert already saved.
+docker compose exec postgres psql -U stock -d stock_alerts \
+  -c "select alert_id, attempts, processed_at, left(last_error, 40) from outbox"
 docker compose start redis
+docker compose logs -f outbox     # delivered 1 rows (total 1, pending 0)
 ```
 
-**T2 - Load makes the engine fall behind.** One Redis Hash per symbol means every
-price reads every alert of that symbol. 100,000 alerts on one symbol turns into
-hundreds of thousands of comparisons per second and seconds of lag. Fix: a Sorted Set
-scored on the target price plus `ZRANGEBYSCORE`.
+**T2 - Load makes the engine fall behind.** On the naive branch one Redis Hash per
+symbol means every price reads every alert of that symbol: 100,000 alerts on one symbol
+turns into ~450,000 comparisons per second, the engine pegged at 100% busy and seconds
+of lag. Fixed with a Sorted Set scored on the target price plus `ZRANGEBYSCORE`, which
+brings the same run down to ~8 ms of lag and 37% busy.
 
 ```bash
 docker compose exec engine node scripts/load-test-t2.js
@@ -133,7 +144,8 @@ arrive twice and the user gets two notifications. Fix: the conditional update
 
 ```bash
 docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
-# 1 before, 11 after (10 new) on the naive branch
+# naive:      1 before, 11 after (10 new)
+# this branch: 1 before, 1 after (0 new)
 ```
 
 ## Project layout
@@ -143,16 +155,18 @@ stock-alert-system/
 ├─ docker-compose.yml          one command brings up the whole stack
 ├─ .env.example                optional overrides (rates, ports)
 ├─ api/                        Laravel 12 API, dashboard and benchmark report
-│  ├─ app/Contracts/AlertCache.php     cache interface (Hash today, Sorted Set later)
-│  ├─ app/Support/PredisAlertCache.php the Redis Hash implementation
-│  ├─ app/Services/AlertService.php    store in Postgres, then publish to Redis
+│  ├─ app/Contracts/AlertCache.php     cache interface (Sorted Set on this branch)
+│  ├─ app/Support/PredisAlertCache.php the Redis Sorted Set implementation
+│  ├─ app/Services/AlertService.php    alert + outbox in one transaction, then the cache
+│  ├─ app/Services/AlertOutbox.php     deliver pending outbox rows to Redis
+│  ├─ app/Console/Commands/OutboxWork.php  the worker the `outbox` container runs
 │  ├─ app/Http/Controllers/Api/        alerts, notifications, dashboard, benchmarks
-│  ├─ database/migrations/             alerts, notifications, benchmark_runs
+│  ├─ database/migrations/             alerts, notifications, outbox, benchmark_runs
 │  ├─ resources/views/                 dashboard and benchmark pages (Blade)
 │  └─ tests/                           API and page tests
 ├─ engine/                     matching engine
 │  ├─ src/broker.js                    the only file that knows about streams
-│  ├─ src/cache/naive.js               Hash-per-symbol cache (the T2 shape)
+│  ├─ src/cache/sorted.js              Sorted Set per symbol (the T2 fix)
 │  ├─ src/matcher.js                   price -> matching alerts -> trigger events
 │  ├─ src/notifier.js                  trigger -> status update -> notification row
 │  ├─ src/stats.js                     prices/sec, comparisons/sec, lag, busy %
@@ -165,6 +179,7 @@ stock-alert-system/
 └─ docs/
    ├─ architecture.md          the four paths, the keys, the Kafka seams
    ├─ phase-2-failures.md      one command per failure, with what to expect
+   ├─ phase-3-fixes.md         the same commands on this branch, and each fix
    └─ demo-script.md           how to demo it and what to screenshot
 ```
 

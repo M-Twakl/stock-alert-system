@@ -8,7 +8,7 @@ return [
     | label that the dashboard shows, not a runtime switch. On the phase-3
     | branch it reads 'fixed'.
     */
-    'implementation' => 'naive',
+    'implementation' => 'fixed',
 
     'redis' => [
         'host' => env('REDIS_HOST', '127.0.0.1'),

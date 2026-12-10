@@ -5,14 +5,15 @@ tells the story best. Every command below works on Windows PowerShell, macOS and
 Linux: the scripts run inside the engine container, so nothing has to be installed on
 the host.
 
-Acts 1 to 4 all work on the `phase-2-broken` branch. Act 4 uses
-`engine/scripts/load-test-t2.js`, which lives on that branch.
+Acts 1 to 4 work on `phase-2-broken` (they show the failures) and on `phase-3-fixed`
+(they show the fix). Act 5 is the payoff: the same commands on the fixed branch, next
+to the before numbers on the benchmark page.
 
 ## Before the demo
 
 ```bash
 docker compose up -d --build
-docker compose ps            # postgres, redis, api, engine, simulator all Up
+docker compose ps            # postgres, redis, api, outbox, engine, simulator all Up
 ```
 
 Open <http://localhost:8000> and leave it on the big screen. Wait until `Prices / sec`
@@ -123,12 +124,58 @@ Then open <http://localhost:8000/benchmark>: the run has already recorded itself
 docker compose exec engine node scripts/load-test-t2.js --cleanup
 ```
 
-On the `phase-3-fixed` branch the same command prints a few milliseconds of lag and
-almost no comparisons, because a Sorted Set answers "which alerts has this price
-crossed?" directly.
+On the `phase-3-fixed` branch the same command prints about 8 ms of lag and no
+comparisons, because a Sorted Set answers "which alerts has this price crossed?"
+directly. See Act 5.
 
 Screenshot: the T2 result block, then the benchmark page with the before number on it
-(after the fixed branch, the same page holds both).
+(after Act 5 the same page holds both).
+
+## Act 5 - the three fixes (about 6 minutes)
+
+Switch to the fixed branch and bring the stack back up:
+
+```bash
+git checkout phase-3-fixed
+docker compose down -v && docker compose up -d --build
+```
+
+Say: *"Same three demos. Watch what changes."*
+
+**T1.** Stop Redis, create an alert, and show the 201 instead of the 500:
+
+```bash
+docker compose stop redis
+docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
+docker compose exec postgres psql -U stock -d stock_alerts -c "select alert_id, attempts, processed_at from outbox"
+docker compose start redis
+docker compose logs -f outbox
+```
+
+The alert was safe the whole time and reaches the cache when Redis is back. One alert
+for one request, and the client was never told to retry.
+
+**T3.** Create an alert, let it fire, replay the trigger ten times:
+
+```bash
+docker compose exec engine node scripts/create-alert.js --symbol AAPL --target 190 --direction above
+docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
+```
+
+`0 new` notifications, where the naive branch produced ten.
+
+**T2.** The same load test as Act 4, then the benchmark page:
+
+```bash
+docker compose exec engine node scripts/load-test-t2.js
+docker compose exec engine node scripts/load-test-t2.js --cleanup
+```
+
+Open <http://localhost:8000/benchmark>: the before and after numbers sit side by side,
+with the percentage change. That page is the deliverable of the whole exercise.
+
+Screenshot: the 201 with Redis stopped, the `0 new` line, and the benchmark page with
+both columns.
 
 ## Reset between runs
 
@@ -147,7 +194,9 @@ Without `-v` the alerts stay, which is usually what you want mid-demo.
 | Red Redis pill, counters `n/a` | Act 2 | the system survives losing Redis |
 | `HTTP 500` plus `alerts in Postgres: 2` | Act 2 | the duplicate, the T1 bug |
 | `1 before, 11 after` | Act 3 | duplicate notifications, the T3 bug |
-| Benchmark page, naive vs fixed | Act 4 | the numbers that justify each fix |
+| Benchmark page, naive vs fixed | Act 4 / Act 5 | the numbers that justify each fix |
+| `HTTP 201` with Redis stopped, `delivered 1 rows` after | Act 5 | the T1 fix |
+| `1 before, 1 after (0 new)` | Act 5 | the T3 fix |
 
 ## Plain-language notes
 

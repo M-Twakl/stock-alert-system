@@ -1,13 +1,14 @@
-# Real-Time Stock Price Alert System - Phase 1 (naive baseline)
+# Real-Time Stock Price Alert System
 #
-# One command brings up Postgres, Redis, the Laravel API, the matching engine
-# and the price simulator:
+# One command brings up Postgres, Redis, the Laravel API, the matching engine,
+# the price simulator and the outbox worker:
 #
 #   docker compose up -d --build
 #
 # Then open http://localhost:8000
 #
-# Each phase of the project is a git branch: main is the Phase 1 baseline.
+# Each phase of the project is a git branch: main is the Phase 1 baseline,
+# phase-2-broken reproduces the three failures, phase-3-fixed is this one.
 # `git branch -a` lists what is available in this checkout.
 
 name: stock-alert-system
@@ -75,6 +76,27 @@ services:
       PHP_CLI_SERVER_WORKERS: "8"
     ports:
       - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  # T1 fix: moves outbox rows into Redis. Same image as the API, different command.
+  outbox:
+    build: ./api
+    restart: unless-stopped
+    command: ["php", "artisan", "outbox:work"]
+    environment:
+      <<: [*db-env, *redis-env]
+      APP_NAME: "Stock Alert System"
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://localhost:${API_PORT:-8000}
+      APP_KEY: ${APP_KEY:-base64:vdbc2llVLdN9LUzROOgKRK0LIhlgWGG6gVSjkOWcAf4=}
+      LOG_CHANNEL: stderr
+      RUN_MIGRATIONS: "0"
+      REDIS_CLIENT: predis
     depends_on:
       postgres:
         condition: service_healthy

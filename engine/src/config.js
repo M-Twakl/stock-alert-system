@@ -12,7 +12,7 @@ function int(name, fallback) {
 const config = {
   // Which implementation this checkout is. Each phase lives on its own git
   // branch, so this is a label for the dashboard, not a runtime switch.
-  implementation: 'naive',
+  implementation: 'fixed',
 
   redis: {
     host: process.env.REDIS_HOST || '127.0.0.1',

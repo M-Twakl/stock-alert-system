@@ -21,18 +21,20 @@ matching engine can read in microseconds, and it is allowed to be wrong for a mo
    +-------------+    POST /api/alerts    +------------------------------+
    |  browser    | ----------------------> |  api (Laravel 12)            |
    |  dashboard  | <---------------------- |  - validate + store alert    |
-   +-------------+    GET /api/dashboard   |  - write alert to Redis      |
-                          + notifications  +-------+--------------+-------+
+   +-------------+    GET /api/dashboard   |  - alert + outbox in one tx  |
+                          + notifications  |  - try the cache, else leave |
+                                           +-------+--------------+-------+
                                                    |              |
-                                        INSERT     v              v  HSET
+                                        INSERT     v              v  ZADD
                                              +---------+   +------------------+
                                              |Postgres |   | Redis            |
                                              | alerts  |   | alerts:SYM:above |
                                              | notif.  |   | alerts:SYM:below |
+                                             | outbox  |   | alerts:SYM:data  |
                                              +----+----+   +---------+--------+
                                                   ^                  |
-                                                  |                  | HGETALL + compare
-                                                  |                  v
+                                    outbox worker |                  | ZRANGEBYSCORE
+                                    (own process) |                  v
                                                   |        +---------------------+
                                                   |        |  engine (Node)      |
                                                   |        |  match -> trigger   |
@@ -56,7 +58,8 @@ matching engine can read in microseconds, and it is allowed to be wrong for a mo
 | --- | --- | --- |
 | R1 alert intake | `POST /api/alerts` validates and stores | `api/app/Http/Controllers/Api/AlertController.php`, `api/app/Services/AlertService.php` |
 | R2 price intake, ordered per symbol | simulator writes, engine reads | `simulator/src/index.js`, Redis Stream `prices` |
-| R3 fast cache | warm-up on engine start, write-through on create | `api/app/Support/PredisAlertCache.php`, `engine/src/cache/naive.js` |
+| R3 fast cache | warm-up on engine start, write-through on create | `api/app/Support/PredisAlertCache.php`, `engine/src/cache/sorted.js` |
+| R6 cache delivery | outbox worker moves pending rows into Redis | `api/app/Services/AlertOutbox.php`, `api/app/Console/Commands/OutboxWork.php` |
 | R4 matching | engine compares each price with that symbol's alerts | `engine/src/matcher.js` |
 | R5 notification | engine writes the row, dashboard shows it | `engine/src/notifier.js`, `api/app/Http/Controllers/Api/NotificationController.php` |
 
@@ -64,17 +67,18 @@ matching engine can read in microseconds, and it is allowed to be wrong for a mo
 
 | Key | Type | Written by | Meaning |
 | --- | --- | --- | --- |
-| `alerts:{SYMBOL}:above` | Hash | API on create, engine on warm-up and removal | every active "notify me above X" alert for that symbol |
-| `alerts:{SYMBOL}:below` | Hash | same | every active "notify me below X" alert |
+| `alerts:{SYMBOL}:above` | Sorted Set, score = target price | API on create, engine on warm-up and removal | every active "notify me above X" alert for that symbol, ordered by target |
+| `alerts:{SYMBOL}:below` | Sorted Set, score = target price | same | every active "notify me below X" alert, ordered by target |
+| `alerts:{SYMBOL}:data` | Hash | same | the alert itself (user, symbol, target, direction), field = alert id |
 | `price:{SYMBOL}` | String | simulator | last price seen, so the demo and the smoke test can read it |
 | `engine:stats` | Hash | engine, once per second | prices/sec, comparisons/sec, lag, busy %, heartbeat |
 | `prices` | Stream | simulator | the price feed the engine consumes |
 | `triggers` | Stream | engine | alerts that just crossed, waiting to become notifications |
 
-The Hash shape is the naive one on purpose: reading it means reading **every** alert
-of that symbol, which is the cost T2 measures. The Phase 3 branch replaces these two
-keys with Sorted Sets scored on the target price, so the engine can ask Redis for only
-the alerts a price has already crossed.
+The Sorted Sets are the T2 fix. Scored on the target price, they answer "which of
+these alerts has the price already reached?" with one `ZRANGEBYSCORE` per direction:
+`-inf price` for "above", `price +inf` for "below". Phase 1 used a Hash instead and
+read every alert of the symbol on every price; phase 2 measured what that costs.
 
 ## Postgres tables
 
@@ -82,24 +86,31 @@ the alerts a price has already crossed.
 | --- | --- |
 | `alerts` | durable truth: `user_id, symbol, target_price, direction, status, created_at, triggered_at`, indexed on `(symbol, status)` |
 | `notifications` | one row per delivered notification, with `latency_ms` measured from price produced to notification stored |
+| `outbox` | one row per alert that still has to reach Redis: `alert_id, payload, attempts, available_at, processed_at`. Written in the same transaction as the alert (T1 fix) |
 | `benchmark_runs` | the before/after numbers the benchmark page renders |
 
 ## One alert, end to end
 
 1. The browser posts `{user_id, symbol, target_price, direction}`.
-2. The API validates it, inserts the row into `alerts` (`status = 'active'`), then
-   writes it into the Redis Hash for that symbol and direction.
-3. The simulator publishes a price for that symbol to the `prices` stream.
-4. The engine reads the price, reads that symbol's Hash, and compares.
-5. On a crossing, the engine removes the alert from the cache and appends a trigger
+2. The API validates it and, in **one** Postgres transaction, inserts the alert
+   (`status = 'active'`) and an outbox row that says "this alert still has to reach
+   Redis". The response is 201 and does not depend on Redis.
+3. The same request then tries the cache. If Redis answers, the outbox row is marked
+   processed. If it does not, the row stays pending and the outbox worker delivers it
+   as soon as Redis is back.
+4. The simulator publishes a price for that symbol to the `prices` stream.
+5. The engine reads the price and asks Redis which alerts that price has reached
+   (`ZRANGEBYSCORE` per direction), then reads the details of those few.
+6. On a crossing, the engine removes the alert from the set and appends a trigger
    event to the `triggers` stream.
-6. The notifier updates the alert to `triggered` and inserts the notification with
-   its latency.
-7. The dashboard's one-second poll picks the new row up and shows it in the feed.
+7. The notifier claims the alert with `update ... where id = $1 and status = 'active'`
+   and inserts the notification only when that changed exactly one row.
+8. The dashboard's one-second poll picks the new row up and shows it in the feed.
 
-Steps 2, 5 and 6 are exactly where the three deliberate failures live: two stores
-that cannot share a transaction (T1), a full scan per price (T2), and an update with
-no status guard (T3).
+Steps 2-3, 5-6 and 7 are where the three deliberate failures lived: two stores that
+cannot share a transaction (T1), a full scan per price (T2), and an update with no
+status guard (T3). Each one is fixed on this branch and written up in
+`docs/phase-3-fixes.md`.
 
 ## Where Kafka plugs in (bonus phase)
 
@@ -130,3 +141,13 @@ Kafka branch changes one module plus the compose file.
   writes the row the instant a price crosses.
 * **Two streams, not one.** Matching and delivery are already separate, which is what
   makes T3 reproducible by replaying a trigger, and what B2 needs anyway.
+* **The outbox is a table, not a queue.** A row is written in the same transaction as
+  the alert, so the two can never disagree. Delivery is at least once, which is fine:
+  the cache write is idempotent, and the alert itself already exists once.
+* **Alert ids are the Sorted Set members, not JSON blobs.** If the API and the engine
+  serialised floats slightly differently they would create two members for one alert,
+  and the duplicate would fire a second time. An id cannot drift.
+* **The request still tries Redis first.** The outbox guarantees delivery, but waiting
+  for a worker would make the cache lag behind by a poll interval on every create.
+  Trying inline and falling back to the worker keeps the fast path fast and the slow
+  path correct.

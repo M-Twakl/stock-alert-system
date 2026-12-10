@@ -52,7 +52,7 @@ class DashboardPageTest extends TestCase
     {
         $this->getJson('/api/dashboard')
             ->assertOk()
-            ->assertJsonPath('implementation', 'naive')
+            ->assertJsonPath('implementation', 'fixed')
             ->assertJsonPath('postgres.up', true)
             ->assertJsonPath('redis.up', true);
     }
