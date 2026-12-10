@@ -136,6 +136,86 @@ LUA;
         return $value === null ? null : (float) $value;
     }
 
+    /**
+     * Phase 5: with Kafka there can be more than one engine instance, and each
+     * one consumes only its share of the partitions. The single `engine:stats`
+     * hash is whichever instance wrote last, so it reads as half the throughput
+     * when nothing is wrong. Every instance also writes a field into
+     * `engine:instances`, and the group-wide Kafka facts (lag per group, how many
+     * partitions the group owns) go into `engine:lag`. This adds the per-second
+     * work up and takes the group facts once.
+     */
+    private function withEngineTotals(array $engine): array
+    {
+        try {
+            $instancesRaw = $this->client()->hgetall('engine:instances');
+        } catch (Throwable $e) {
+            return $engine;
+        }
+
+        if (empty($instancesRaw)) {
+            $engine['instances'] = isset($engine['consumer']) ? 1 : 0;
+
+            return $engine;
+        }
+
+        $now = (int) round(microtime(true) * 1000);
+        $prices = 0;
+        $comparisons = 0;
+        $triggers = 0;
+        $busy = 0;
+        $cpu = 0;
+        $lagMs = 0;
+        $live = 0;
+
+        foreach ($instancesRaw as $row) {
+            $row = is_array($row) ? $row : json_decode((string) $row, true);
+            if (!is_array($row)) {
+                continue;
+            }
+
+            if ($now - (int) ($row['updated_at_ms'] ?? 0) > 5000) {
+                continue; // an instance that stopped reporting
+            }
+
+            $live++;
+            $prices += (int) ($row['prices_per_sec'] ?? 0);
+            $comparisons += (int) ($row['comparisons_per_sec'] ?? 0);
+            $triggers += (int) ($row['triggers_per_sec'] ?? 0);
+            $busy += (int) ($row['busy_pct'] ?? 0);
+            $cpu += (int) ($row['cpu_pct'] ?? 0);
+            $lagMs = max($lagMs, (int) ($row['lag_ms'] ?? 0));
+        }
+
+        $engine['instances'] = $live;
+
+        if ($live > 0) {
+            $engine['prices_per_sec'] = $prices;
+            $engine['comparisons_per_sec'] = $comparisons;
+            $engine['triggers_per_sec'] = $triggers;
+            // Busy is a share of each instance's capacity, so averaging is right.
+            // CPU is added up: the dashboard is talking about the whole system.
+            $engine['busy_pct'] = (int) round($busy / $live);
+            $engine['cpu_pct'] = $cpu;
+            $engine['lag_ms'] = $lagMs;
+        }
+
+        try {
+            $lag = $this->client()->hgetall('engine:lag');
+            if ($lag) {
+                foreach (['partitions_engine', 'lag_engine', 'lag_notifier', 'lag_cache_writer'] as $field) {
+                    if (isset($lag[$field])) {
+                        $engine[$field] = (int) $lag[$field];
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            // Lag is a nice-to-have on the dashboard; the rest still draws.
+        }
+
+        return $engine;
+    }
+
     public function stats(): array
     {
         $stats = [
@@ -161,6 +241,7 @@ LUA;
                 $stats['engine']['heartbeat_age_ms'] = isset($raw['updated_at_ms'])
                     ? max(0, (int) round(microtime(true) * 1000) - (int) $raw['updated_at_ms'])
                     : null;
+                $stats['engine'] = $this->withEngineTotals($stats['engine']);
             }
         } catch (Throwable $e) {
             $stats['error'] = $e->getMessage();

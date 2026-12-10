@@ -1,6 +1,7 @@
 'use strict';
 
 const Redis = require('ioredis');
+const { Kafka, logLevel } = require('kafkajs');
 const { buildUniverse } = require('./symbols');
 
 const config = {
@@ -13,6 +14,12 @@ const config = {
   tickMs: Number(process.env.SIMULATOR_TICK_MS || 100),
   maxLen: Number(process.env.PRICE_STREAM_MAXLEN || 200000),
   seed: Number(process.env.SIMULATOR_SEED || 20260101),
+  // Phase 5: 'redis' keeps the Redis Stream of phases 1-4, 'kafka' produces the
+  // same prices to the prices topic, keyed by symbol so one symbol always lands
+  // on one partition and keeps its order.
+  broker: process.env.BROKER || 'redis',
+  kafkaBrokers: (process.env.KAFKA_BROKERS || 'kafka:9092').split(',').map((b) => b.trim()),
+  kafkaTopic: process.env.KAFKA_PRICES_TOPIC || 'prices',
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,6 +62,14 @@ async function main() {
   process.on('SIGTERM', () => { running = false; });
   process.on('SIGINT', () => { running = false; });
 
+  let producer = null;
+  if (config.broker === 'kafka') {
+    const kafka = new Kafka({ clientId: 'stock-alert-simulator', brokers: config.kafkaBrokers, logLevel: logLevel.NOTHING });
+    producer = kafka.producer({ allowAutoTopicCreation: true });
+    await producer.connect();
+    log(`producing to kafka topic ${config.kafkaTopic} on ${config.kafkaBrokers.join(',')} (keyed by symbol)`);
+  }
+
   let emitted = 0;
   let windowStart = Date.now();
   let nextTick = Date.now();
@@ -69,23 +84,34 @@ async function main() {
 
     const batchTs = Date.now();
     const pipeline = redis.pipeline();
+    const messages = [];
 
     for (let i = 0; i < perTick; i += 1) {
       const entry = universe[(Math.random() * universe.length) | 0];
       const price = walk(entry).toFixed(2);
 
-      pipeline.xadd(
-        config.stream,
-        'MAXLEN', '~', config.maxLen,
-        '*',
-        'symbol', entry.symbol,
-        'price', price,
-        'ts', String(batchTs)
-      );
+      if (producer) {
+        messages.push({ key: entry.symbol, value: JSON.stringify({ symbol: entry.symbol, price: Number(price), ts: batchTs }) });
+      } else {
+        pipeline.xadd(
+          config.stream,
+          'MAXLEN', '~', config.maxLen,
+          '*',
+          'symbol', entry.symbol,
+          'price', price,
+          'ts', String(batchTs)
+        );
+      }
+
+      // The dashboard and the demo scripts read the last price from Redis in
+      // both modes, so this stays.
       pipeline.set(`price:${entry.symbol}`, price);
     }
 
     try {
+      if (producer) {
+        await producer.send({ topic: config.kafkaTopic, messages });
+      }
       await pipeline.exec();
       emitted += perTick;
     } catch (err) {

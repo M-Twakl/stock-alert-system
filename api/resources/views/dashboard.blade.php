@@ -133,11 +133,32 @@ async function poll() {
         ? `p50 ${lat.p50} ms / p95 ${lat.p95} ms / max ${lat.max} ms`
         : 'latency: no samples yet';
 
-    $('m-prices').textContent = engine ? fmt(engine.prices_per_sec) : '-';
-    $('m-stream').textContent = rd.up ? 'stream length: ' + fmt(rd.prices_stream_len) : 'stream: n/a';
-    $('m-comparisons').textContent = engine ? fmt(engine.comparisons_per_sec) : '-';
-    $('m-busy').textContent = 'engine busy: ' + (engine ? engine.busy_pct + '%' : '-');
-    $('m-lag').textContent = engine ? engine.lag_ms + ' ms' : '-';
+    // Phase 5: on the kafka branch the engine also reports consumer lag, so the
+    // same two rows show partitions and lag instead of stream length and age.
+    const kafka = engine && engine.broker === 'kafka' ? engine : null;
+
+    // Several engine instances each see a share of the prices; the API adds them up.
+    const engines = engine && engine.instances > 1 ? ' (' + engine.instances + ' engines)' : '';
+    $('m-prices').textContent = engine ? fmt(engine.prices_per_sec) + engines : '-';
+    $('m-stream').textContent = kafka
+        ? 'group partitions: ' + fmt(kafka.partitions_engine)
+        : (rd.up ? 'stream length: ' + fmt(rd.prices_stream_len) : 'stream: n/a');
+    // 0 comparisons with prices flowing is healthy: it means no alerts are cached
+    // for these symbols. Say so, or it reads like the engine is doing nothing.
+    const flowing = engine && engine.prices_per_sec > 0;
+    $('m-comparisons').textContent = !engine
+        ? '-'
+        : (engine.comparisons_per_sec === 0 && flowing
+            ? '0 (no alerts cached for these symbols)'
+            : fmt(engine.comparisons_per_sec));
+    // Busy is the share of the second with a price in flight; cpu is what the
+    // process actually burned. Showing both stops "busy" reading as "saturated".
+    $('m-busy').textContent = engine
+        ? 'engine busy: ' + engine.busy_pct + '% (cpu ' + (engine.cpu_pct !== undefined ? engine.cpu_pct : '-') + '% of a core, all engines)'
+        : '-';
+    $('m-lag').textContent = kafka
+        ? 'kafka lag: engine ' + fmt(kafka.lag_engine) + ' / notifier ' + fmt(kafka.lag_notifier) + ' / cache ' + fmt(kafka.lag_cache_writer)
+        : (engine ? engine.lag_ms + ' ms' : '-');
 
     renderAlerts(data.recent_alerts || []);
     renderNotifications(data.recent_notifications || []);

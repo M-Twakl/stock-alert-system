@@ -2,12 +2,13 @@
   "name": "stock-alert-simulator",
   "version": "0.1.0",
   "private": true,
-  "description": "Price simulator: about 2000 prices/sec across 5000 symbols, random walk, pushed to a Redis Stream",
+  "description": "Price simulator: about 2000 prices/sec across 5000 symbols, random walk, to a Redis Stream or a Kafka topic",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js"
   },
   "dependencies": {
-    "ioredis": "^5.4.1"
+    "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4"
   }
 }

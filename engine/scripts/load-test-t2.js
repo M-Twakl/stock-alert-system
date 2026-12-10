@@ -27,6 +27,7 @@
 
 const Redis = require('ioredis');
 const { Pool } = require('pg');
+const { publishPrice, closePublisher } = require('./lib/publish');
 
 const API = process.env.API_BASE || 'http://api:8000';
 const USER_ID = 999999; // marks load-test rows, never a real user
@@ -59,13 +60,51 @@ async function redisClient() {
   });
 }
 
+/**
+ * Engine numbers for the report. With more than one engine instance (the Kafka
+ * branch runs two) each one only sees its share of the prices, so the per-second
+ * numbers are added up here the same way the dashboard does it. On a single
+ * instance there is nothing to add and the numbers are unchanged.
+ */
 async function engineStats(redis) {
-  const raw = await redis.hgetall('engine:stats');
+  const single = await redis.hgetall('engine:stats');
+  const keys = await redis.keys('engine:stats:*');
+
   const out = {};
-  for (const [key, value] of Object.entries(raw || {})) {
+  for (const [key, value] of Object.entries(single || {})) {
     const asNumber = Number(value);
     out[key] = Number.isFinite(asNumber) ? asNumber : value;
   }
+
+  if (keys.length === 0) {
+    return out;
+  }
+
+  const summed = { prices_per_sec: 0, comparisons_per_sec: 0, triggers_per_sec: 0 };
+  let instances = 0;
+  let busy = 0;
+  let lagMs = 0;
+
+  for (const key of keys) {
+    const row = await redis.hgetall(key);
+    if (!row || !row.updated_at_ms) continue;
+    if (Date.now() - Number(row.updated_at_ms) > 5000) continue;
+
+    instances += 1;
+    for (const field of Object.keys(summed)) {
+      summed[field] += Number(row[field] || 0);
+    }
+    busy += Number(row.busy_pct || 0);
+    lagMs = Math.max(lagMs, Number(row.lag_ms || 0));
+  }
+
+  if (instances > 0) {
+    Object.assign(out, summed);
+    out.busy_pct = Math.round(busy / instances);
+    out.lag_ms = lagMs;
+    out.instances = instances;
+  }
+
   return out;
 }
 
@@ -137,7 +176,7 @@ async function pushPrices({ redis, symbol, pricesPerSecond, seconds, samples }) 
 
     price = Number(Math.max(1, price * (1 + (Math.random() - 0.5) * 0.002)).toFixed(2));
 
-    await redis.xadd(stream, 'MAXLEN', '~', 200000, '*', 'symbol', symbol, 'price', String(price), 'ts', String(Date.now()));
+    await publishPrice(redis, symbol, price);
     await redis.set(`price:${symbol}`, String(price));
     pushed += 1;
 
@@ -279,6 +318,7 @@ async function main() {
     await cleanup({ symbol, db, redis });
   }
 
+  await closePublisher();
   await db.end();
   await redis.quit();
 }

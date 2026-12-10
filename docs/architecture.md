@@ -129,6 +129,20 @@ rather than a rewrite:
 leave. The matcher, the notifier and the cache never touch a stream directly, so the
 Kafka branch changes one module plus the compose file.
 
+### How `phase-5-kafka` actually implements it
+
+| Bonus item | File | What it does |
+| --- | --- | --- |
+| B1 prices topic | `engine/src/broker/kafka.js`, `simulator/src/index.js` | 12 partitions keyed by symbol; the simulator produces, the engine consumes in group `engine` |
+| B2 alert events topic | `engine/src/notifier-service.js` | consumes `alerts.triggered`, writes the notification row; the engine no longer writes notifications on this branch |
+| B3 outbox to Kafka | `engine/src/outbox-publisher.js`, `engine/src/cache-writer.js` | unpublished outbox rows to `alerts.created`, then the cache writer fills the Sorted Set and marks `processed_at` |
+| B4 reliability | `engine/src/kafka.js`, `engine/src/kafka-payload.js` | commit after processing, `alerts.dlq` with original coordinates after 3 failed attempts, lag per group |
+| B5 scaling | `docker-compose.yml` | `engine` and `engine-2` in one consumer group; `scripts/kill-engine.js` proves the rebalance |
+
+`engine/src/kafka-payload.js` holds the three message shapes that cross a topic
+boundary, with no broker import, so they are testable without a running Kafka
+(`engine/test/kafka-payload.test.js`).
+
 ## Design decisions worth knowing
 
 * **Predis, not the PHP Redis extension.** Pure PHP, so the image does not have to

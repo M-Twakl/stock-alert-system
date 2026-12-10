@@ -23,6 +23,7 @@
 
 const Redis = require('ioredis');
 const { Pool } = require('pg');
+const { publishPrice, closePublisher } = require('./lib/publish');
 
 const API = process.env.API_BASE || 'http://api:8000';
 const USER_ID = 999998; // marks latency-run rows, never a real user
@@ -123,7 +124,7 @@ async function walkThePrice({ redis, symbol, pricesPerSecond, count }) {
     if (wait > 0) await sleep(wait);
 
     const price = Number((100 + (i + 1) * 0.01).toFixed(2));
-    await redis.xadd(stream, 'MAXLEN', '~', 200000, '*', 'symbol', symbol, 'price', String(price), 'ts', String(Date.now()));
+    await publishPrice(redis, symbol, price);
     await redis.set(`price:${symbol}`, String(price));
   }
 
@@ -252,6 +253,7 @@ async function main() {
   console.log('remove this run\'s rows with:');
   console.log('  docker compose exec engine node scripts/latency-run.js --cleanup');
 
+  await closePublisher();
   await db.end();
   await redis.quit();
 }

@@ -79,6 +79,8 @@ docker compose up -d --build                 # the whole stack
 docker compose exec engine node scripts/load-test-t2.js      # the load test
 docker compose exec engine node scripts/latency-run.js       # the histogram
 docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
+docker compose exec engine node scripts/kafka-lag.js         # phase 5 only: consumer lag
+docker compose exec engine node scripts/kill-engine.js       # phase 5 only: kill one engine
 # open http://localhost:8000/benchmark       # before and after, side by side
 # open http://localhost:8000/latency         # the distribution
 ```
@@ -91,7 +93,7 @@ docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 1
 | 2 | `phase-2-broken` | The three failures, reproduced and measured |
 | 3 | `phase-3-fixed` | Outbox, Sorted Set, conditional update |
 | 4 | `phase-4-measure` | Latency histogram, report page, these numbers |
-| 5 | `phase-5-kafka` | Kafka in place of the Redis streams, with a dead letter topic |
+| 5 | `phase-5-kafka` | Kafka in place of the Redis streams: prices by symbol, engine as a consumer group, a separate notification service, outbox to Kafka, dead letter topic |
 
 ## What I would do next
 
@@ -99,3 +101,10 @@ The Redis streams are the piece that does not scale past one machine's worth of
 partitions, so phase 5 swaps them for Kafka: prices by symbol across partitions, the
 engine as a consumer group, and a separate service consuming triggered alerts. The rest
 of the system does not change, because only one module knows how prices arrive.
+
+That last part is the thing to point at. Every phase kept the stream-aware code in
+`engine/src/broker.js`, so phase 5 added a Kafka version behind the same four methods
+and changed nothing in the matcher, the notifier or the API. Two engines now split the
+partitions, and killing one mid-flight loses nothing: the offset is committed after the
+work, and claiming an alert is a conditional update, so a replay writes no second
+notification. `scripts/kill-engine.js verify` prints that count.

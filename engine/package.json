@@ -9,10 +9,15 @@
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke-test.js",
     "loadtest": "node scripts/load-test-t2.js",
-    "latency": "node scripts/latency-run.js"
+    "latency": "node scripts/latency-run.js",
+    "notifier": "node src/notifier-service.js",
+    "cache-writer": "node src/cache-writer.js",
+    "outbox-publisher": "node src/outbox-publisher.js",
+    "lag": "node scripts/kafka-lag.js"
   },
   "dependencies": {
     "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4",
     "pg": "^8.13.1"
   }
 }

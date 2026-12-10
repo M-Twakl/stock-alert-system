@@ -4,25 +4,31 @@ A user says "notify me when AAPL reaches $190". The system has to notice the pri
 crossing that line within a second, while carrying the scale the brief asks for:
 5,000 symbols, 5 million users, about 2,000 price updates per second.
 
-The project is built in the phases the brief describes. **Phases 1, 2 and 3 are done.**
-`main` is the naive baseline and it runs end to end. `phase-2-broken` is the same
-baseline plus the scripts that reproduce the three failures and record their numbers.
-`phase-3-fixed` is this branch: the same stack with the three failures fixed. Phases 4
-and 5 add the latency histogram, the written comparison, and the Kafka bonus.
+The project is built in the phases the brief describes, and all five are done, one per
+branch. `main` is the naive baseline and it runs end to end. `phase-2-broken` is the
+same baseline plus the scripts that reproduce the three failures and record their
+numbers. `phase-3-fixed` fixes all three. `phase-4-measure` adds the latency histogram,
+the written comparison and the before/after numbers.
+
+**This branch is `phase-5-kafka`**: everything above, with Kafka in place of the Redis
+Streams, the engine as a consumer group, and matching and notification as separate
+services. Where a command differs on this branch, the README says so inline.
 
 ## What runs today
 
 | Path | Component | Responsibility |
 | --- | --- | --- |
 | R1 | `api/` (Laravel 12) | `POST /api/alerts` validates and stores alerts durably in Postgres |
-| R2 | `simulator/` (Node) | Random walk over 5,000 symbols, ~2,000 prices/sec into the Redis Stream `prices` |
+| R2 | `simulator/` (Node) | Random walk over 5,000 symbols, ~2,000 prices/sec into the Redis Stream `prices` (the Kafka topic `prices` on this branch) |
 | R3 | `api/` + `engine/` | Active alerts cached in Redis; the engine warms the cache from Postgres on startup |
-| R4 | `engine/` (Node) | Reads `prices` in order, matches each price against that symbol's alerts, emits `triggers` |
-| R5 | `engine/` | Writes a `notifications` row and measures price-produced to notification-stored latency |
-| R6 | `outbox` service | Moves alerts that could not reach Redis into the cache, retrying until Redis answers |
+| R4 | `engine/` (Node) | Reads `prices` in order, matches each price against that symbol's alerts, emits `triggers` (the Kafka topic `alerts.triggered` on this branch) |
+| R5 | `engine/` | Writes a `notifications` row and measures price-produced to notification-stored latency (on this branch the separate `notifier` service writes it) |
+| R6 | `outbox` service | Moves alerts that could not reach Redis into the cache, retrying until Redis answers (on this branch: `outbox-publisher` puts the row on `alerts.created`, `cache-writer` puts it in the cache) |
 
 One `docker-compose.yml` wires it together: Postgres, Redis, the API, the matching
-engine, the price simulator and the outbox worker.
+engine, the price simulator and the outbox worker. On this branch it also starts Kafka,
+a second engine instance, the notification service, the outbox publisher and the cache
+writer.
 
 ## Requirements
 
@@ -39,6 +45,19 @@ Then open <http://localhost:8000>.
 
 The first build takes a few minutes because the API image installs Composer
 dependencies. Later starts are quick.
+
+On the demo laptop there is a short-command wrapper for the common steps, which also
+prints what it is about to do:
+
+```powershell
+.\demo.ps1 status
+.\demo.ps1 up
+.\demo.ps1 alert AAPL 190 above
+.\demo.ps1 fixed
+```
+
+`docs/demo-script.md` lists every subcommand and the raw `docker compose` command behind
+each one.
 
 ```bash
 docker compose ps                 # what is running
@@ -89,7 +108,26 @@ git log --oneline    # what has been built so far
 | `phase-2-broken` | The same baseline plus the reproduction scripts: T1, T2 and T3 with their numbers recorded | ready |
 | `phase-3-fixed` | Outbox, Sorted Set, idempotent updates: the same three demos, showing the fix | ready |
 | `phase-4-measure` | The latency histogram, the finished report page and the README with the before/after numbers | ready |
-| `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, dead letter topic | |
+| `phase-5-kafka` | Kafka bonus: prices topic by symbol, consumer group, separate notification service, outbox to Kafka, dead letter topic | ready |
+
+Switching branches is not enough on its own: start the new branch from a clean slate.
+
+```bash
+git checkout phase-2-broken
+docker compose down -v && docker compose up -d --build
+```
+
+`-v` throws away the volumes, and without it the previous branch's stream data and
+database rows are still there. The naive baseline then looks broken for the wrong
+reason: the stream is already 200,000 long, engine lag reads about 100 seconds, and a
+new notification shows a latency of a minute or more, all of it left over rather than
+produced by the branch you just switched to.
+
+Which one to use depends on what you are doing. For a clean start, `-v` is right. For the
+mid-demo switch from `phase-2-broken` to `phase-3-fixed`, use a plain `docker compose
+down` instead, because the recorded benchmark runs live in Postgres and the benchmark page
+needs both columns; Redis has no volume, so the stream and the cache empty themselves
+anyway.
 
 The other branches are created as each phase lands. Because
 the phases are branches, the fixed version never ships half-built code that looks
@@ -104,10 +142,11 @@ These are the point of the exercise. Each one is reproduced first, then fixed, a
 before/after numbers land on the benchmark page.
 
 * `docs/phase-2-failures.md` reproduces all three on the naive baseline.
-* `docs/phase-3-fixes.md` runs the same commands on this branch and explains each fix,
-  with the before and after numbers.
+* `docs/phase-3-fixes.md` runs the same commands on `phase-3-fixed` and explains each
+  fix, with the before and after numbers.
 
-Short version below; the numbers are from `phase-3-fixed` on this machine.
+Short version below. The commands run on this branch too, except the one marked
+"phase-3-fixed only". The numbers are from `phase-3-fixed` on this machine.
 
 **T1 - Redis goes down.** On the naive branch the API writes Postgres, then Redis, and
 those two cannot share a transaction: with Redis stopped the row is already committed
@@ -123,6 +162,13 @@ docker compose exec postgres psql -U stock -d stock_alerts \
   -c "select alert_id, attempts, processed_at, left(last_error, 40) from outbox"
 docker compose start redis
 docker compose logs -f outbox     # delivered 1 rows (total 1, pending 0)
+#   ^ phase-3-fixed only: the php worker is not started on this branch.
+
+# On this branch the same row is delivered in two steps:
+docker compose logs -f outbox-publisher   # published 1 rows (total 1)
+docker compose logs -f cache-writer       # cached 1 alerts so far
+docker compose exec postgres psql -U stock -d stock_alerts \
+  -c "select alert_id, published_at is not null as on_topic, processed_at is not null as in_cache from outbox"
 ```
 
 **T2 - Load makes the engine fall behind.** On the naive branch one Redis Hash per
@@ -144,8 +190,8 @@ arrive twice and the user gets two notifications. Fix: the conditional update
 
 ```bash
 docker compose exec engine node scripts/replay-trigger.js --alert-id 1 --times 10
-# naive:      1 before, 11 after (10 new)
-# this branch: 1 before, 1 after (0 new)
+# naive:                    1 before, 11 after (10 new)
+# after the fix (phase-3-fixed and later): 1 before, 1 after (0 new)
 ```
 
 ## Latency
@@ -179,11 +225,12 @@ stock-alert-system/
 ├─ docker-compose.yml          one command brings up the whole stack
 ├─ .env.example                optional overrides (rates, ports)
 ├─ api/                        Laravel 12 API, dashboard and benchmark report
-│  ├─ app/Contracts/AlertCache.php     cache interface (Sorted Set on this branch)
+│  ├─ app/Contracts/AlertCache.php     cache interface (Sorted Set since phase-3-fixed)
 │  ├─ app/Support/PredisAlertCache.php the Redis Sorted Set implementation
 │  ├─ app/Services/AlertService.php    alert + outbox in one transaction, then the cache
 │  ├─ app/Services/AlertOutbox.php     deliver pending outbox rows to Redis
 │  ├─ app/Console/Commands/OutboxWork.php  the worker the `outbox` container runs
+│  │                                   (not started on phase-5-kafka)
 │  ├─ app/Http/Controllers/Api/        alerts, notifications, dashboard, benchmarks
 │  ├─ database/migrations/             alerts, notifications, outbox, benchmark_runs
 │  ├─ resources/views/                 dashboard and benchmark pages (Blade)
@@ -203,7 +250,7 @@ stock-alert-system/
 └─ docs/
    ├─ architecture.md          the four paths, the keys, the Kafka seams
    ├─ phase-2-failures.md      one command per failure, with what to expect
-   ├─ phase-3-fixes.md         the same commands on this branch, and each fix
+   ├─ phase-3-fixes.md         the same commands on phase-3-fixed, and each fix
    └─ demo-script.md           how to demo it and what to screenshot
 ```
 
@@ -287,10 +334,39 @@ migrations before it starts, so give it a few seconds after a cold start.
 **The dashboard counters freeze.** The API runs on PHP's built-in server with 8
 workers. That is fine for a laptop demo and not intended for production traffic.
 
-## Where Kafka goes
+## Phase 5: Kafka
 
-Kafka is in scope as Phase 5, and the code is already shaped for it:
-`engine/src/broker.js` is the only module that knows how prices arrive and how triggers
-leave, and matching is already separate from delivery through the `triggers` stream.
-`docs/architecture.md` maps each bonus item (prices topic, `alerts.triggered`, outbox
-to Kafka, dead letter topic, consumer group scaling) onto what exists today.
+`phase-5-kafka` puts Kafka in place of the Redis Streams. It is the same dashboard, the
+same three fixes and the same numbers; what changes is how the pieces talk to each other.
+
+```bash
+git checkout phase-5-kafka
+docker compose up -d --build
+docker compose exec engine node scripts/kafka-lag.js      # consumer lag per group
+docker compose exec engine node scripts/kill-engine.js    # failover test
+```
+
+- `prices` has 12 partitions, keyed by symbol, so one symbol keeps its order. The
+  dashboard adds up every engine instance, so its prices/sec is the whole system (two
+  engines each see about half the feed, and the row says how many are running). Busy is a
+  share of each instance's handler capacity, averaged; cpu is the total across engines.
+- `engine` and `engine-2` are one consumer group. Stop one and the other takes its
+  partitions; `kill-engine.js verify` counts what was delivered and checks nothing was
+  lost or duplicated.
+- `alerts.triggered` is consumed by a separate `notifier` container, so matching and
+  delivery are separate services.
+- The outbox publishes to `alerts.created`, and a `cache-writer` container feeds the
+  Redis cache from that topic.
+- A message that fails three times goes to `alerts.dlq` with its original topic,
+  partition and offset instead of blocking the partition.
+
+Only `engine/src/broker.js` had to change to swap the transport, which is what the
+earlier phases were shaped for. The load test, the latency run and the trigger replay
+from phases 2 to 4 still work unchanged: they publish through `engine/scripts/lib/publish.js`,
+which writes to the Redis stream on the earlier branches and to the Kafka topic on this
+one. `docs/phase-5-kafka.md` has the details and the troubleshooting.
+
+## Where the code lives
+
+`docs/architecture.md` maps every requirement (R1-R6, T1-T3, B1-B5) onto the file that
+implements it, for each branch.
